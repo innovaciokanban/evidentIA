@@ -67,8 +67,8 @@ function makeDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) {
     },
     auditProgram: {
       findMany: vi.fn(async ({ where }: { where?: { companyId?: string; status?: string; OR?: Array<Record<string, unknown>> } } = {}) => storedPrograms
-        .filter((program) => !where.companyId || program.companyId === where.companyId)
-        .filter((program) => !where.status || program.status === where.status)
+         .filter((program) => !where?.companyId || program.companyId === where.companyId)
+         .filter((program) => !where?.status || program.status === where.status)
         .map(programView)),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
         const program = storedPrograms.find((item) => item.id === where.id)

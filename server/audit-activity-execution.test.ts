@@ -75,10 +75,10 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     startedBy: actor(state.activity.startedById),
     completedBy: actor(state.activity.completedById),
     auditorAssignments: state.assignment.isActive ? [{ ...state.assignment, auditTeamMember: memberView() }] : [],
-    checklistItemLinks: state.checklistLinks.filter((link) => link.isActive).map((link) => ({ ...link, item: resource(link.itemId) })),
-    evidenceLinks: state.evidenceLinks.filter((link) => link.isActive).map((link) => ({ ...link, evidence: resource(link.evidenceId) })),
-    evidenceFileLinks: state.evidenceFileLinks.filter((link) => link.isActive).map((link) => ({ ...link, evidenceFile: resource(link.evidenceFileId) })),
-    findingLinks: state.findingLinks.filter((link) => link.isActive).map((link) => ({ ...link, finding: resource(link.findingId) })),
+     checklistItemLinks: state.checklistLinks.filter((link) => link.isActive).map((link) => ({ ...link, item: resource(String(link.itemId)) })),
+     evidenceLinks: state.evidenceLinks.filter((link) => link.isActive).map((link) => ({ ...link, evidence: resource(String(link.evidenceId)) })),
+     evidenceFileLinks: state.evidenceFileLinks.filter((link) => link.isActive).map((link) => ({ ...link, evidenceFile: resource(String(link.evidenceFileId)) })),
+     findingLinks: state.findingLinks.filter((link) => link.isActive).map((link) => ({ ...link, finding: resource(String(link.findingId)) })),
   })
   const planView = () => ({ ...state.plan, preparedBy: null, approvedBy: admin, activities: [activityView()] })
   const filterIds = (where: { id?: { in?: string[] } }, rows: Row[]) => rows.filter((row) => !where.id?.in || where.id.in.includes(row.id))
@@ -86,7 +86,8 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     findMany: vi.fn(async () => state[key]),
     create: vi.fn(async ({ data }: { data: Row }) => {
       state.sequence += 1
-      const link = { id: `link-${state.sequence}`, isActive: true, linkedAt: new Date(), ...data } as Row
+       const linkId = typeof data.id === 'string' ? data.id : `link-${state.sequence}`
+       const link = { isActive: true, linkedAt: new Date(), ...data, id: linkId } as Row
       state[key].push(link)
       return link
     }),
@@ -108,15 +109,15 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     auditPlan: { findUnique: vi.fn(async () => planView()), findUniqueOrThrow: vi.fn(async () => planView()) },
     auditPlanActivity: { update: vi.fn(async ({ data }: { data: Row }) => { Object.assign(state.activity, data, { updatedAt: new Date() }); return state.activity }) },
     auditTeamMember: { findMany: vi.fn(async () => [state.member]) },
-    auditEvent: { create: vi.fn(async ({ data }: { data: Row }) => { const event = { id: `event-${state.events.length + 1}`, occurredAt: new Date(), ...data }; state.events.push(event); return event }) },
+     auditEvent: { create: vi.fn(async ({ data }: { data: Row }) => { const eventId = `event-${state.events.length + 1}`; const event = { occurredAt: new Date(), ...data, id: eventId }; state.events.push(event); return event }) },
     auditChecklistItem: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(checklistItemId), checklistId: 'checklist-1', description: 'Criterio', result: 'PENDING' }])) },
     auditEvidence: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(evidenceId), name: 'Evidencia', url: 'https://example.test/evidence' }])) },
     auditEvidenceFile: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(evidenceFileId), filename: 'evidence.pdf' }])) },
     auditFinding: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(findingId), title: 'Hallazgo' }])) },
-    auditPlanActivityChecklistItem: linkModel('checklistLinks', 'itemId'),
-    auditPlanActivityEvidence: linkModel('evidenceLinks', 'evidenceId'),
-    auditPlanActivityEvidenceFile: linkModel('evidenceFileLinks', 'evidenceFileId'),
-    auditPlanActivityFinding: linkModel('findingLinks', 'findingId'),
+     auditPlanActivityChecklistItem: linkModel('checklistLinks'),
+     auditPlanActivityEvidence: linkModel('evidenceLinks'),
+     auditPlanActivityEvidenceFile: linkModel('evidenceFileLinks'),
+     auditPlanActivityFinding: linkModel('findingLinks'),
     process: { findUnique: vi.fn(async () => ({ id: processId, companyId })) },
     auditProcess: { findFirst: vi.fn(async () => null) },
     $queryRaw: vi.fn(async () => []),

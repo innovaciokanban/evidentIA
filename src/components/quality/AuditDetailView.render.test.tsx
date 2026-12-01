@@ -3,6 +3,7 @@ import type { ReactElement } from 'react'
 import { describe, expect, it, vi } from 'vitest'
 import type { Audit, Process } from '../../types'
 import { AuditDetailView, EvidenceActivityComposer } from './AuditDetailView'
+import { enabledAuditSections } from './audit-navigation.model'
 import type { QualityUser } from './quality.model'
 
 const users = [
@@ -133,31 +134,48 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('Laura Gómez')
     expect(markup).toContain('Carlos Ruiz')
     expect(markup).toContain('Empresa actual')
-    expect(markup).toContain('Planificación')
-    expect(markup).toContain('Ejecución')
-    expect(markup).toContain('Hallazgos')
-    expect(markup).toContain('Informe')
-    expect(markup).toContain('Seguimiento CAPA')
+    expect(markup).not.toContain('Acciones CAPA abiertas')
+    expect(markup.match(/class="quality-detail-stat(?: |")/g)).toHaveLength(4)
+    expect(markup).not.toContain('Planificación')
+    expect(markup).not.toContain('Ejecución')
+    expect(markup).not.toContain('Seguimiento CAPA')
     expect(markup).toContain('Siguiente paso recomendado')
-    expect(markup).toContain('Completa el checklist obligatorio')
+    expect(markup).toContain('Comprobando el avance')
     expect(markup).toContain('role="progressbar"')
     expect(markup).toContain('Cerrar auditoría')
     expect(markup).toContain('Cancelar')
     // Las pestañas públicas conservan el espacio de trabajo y añaden el equipo auditor.
     expect(markup).toContain('role="tablist"')
-     expect(markup.match(/role="tab"/g)).toHaveLength(8)
-     expect(markup.indexOf('id="quality-tab-resumen"')).toBeLessThan(markup.indexOf('id="quality-tab-checklist"'))
-     expect(markup).toContain('Plan de auditoría')
+     expect(markup.match(/role="tab"/g)).toHaveLength(2)
+     expect(markup).not.toContain('Plan de auditoría')
      expect(markup).toContain('Equipo auditor')
-     expect(markup.indexOf('id="quality-tab-resumen"')).toBeLessThan(markup.indexOf('id="quality-tab-equipo"'))
-     expect(markup.indexOf('id="quality-tab-plan"')).toBeLessThan(markup.indexOf('id="quality-tab-equipo"'))
-    expect(markup.indexOf('id="quality-tab-equipo"')).toBeLessThan(markup.indexOf('id="quality-tab-checklist"'))
-    expect(markup.indexOf('id="quality-tab-checklist"')).toBeLessThan(markup.indexOf('id="quality-tab-hallazgos"'))
-     expect(markup.indexOf('id="quality-tab-hallazgos"')).toBeLessThan(markup.indexOf('id="quality-tab-historial"'))
-     expect(markup.indexOf('id="quality-tab-informe"')).toBeLessThan(markup.indexOf('id="quality-tab-historial"'))
-     expect(markup.indexOf('id="quality-tab-seguimiento"')).toBeLessThan(markup.indexOf('id="quality-tab-historial"'))
+     expect(markup).not.toContain('id="quality-tab-plan"')
+     expect(markup).not.toContain('id="quality-tab-checklist"')
+     expect(markup).not.toContain('id="quality-tab-hallazgos"')
+      expect(markup).not.toContain('id="quality-tab-informe"')
+      expect(markup).not.toContain('id="quality-tab-historial"')
+      expect(markup).not.toContain('id="quality-tab-seguimiento"')
+      expect(markup).toContain('aria-pressed="false">Historial</button>')
      expect(markup).not.toContain('id="quality-tab-evidencias"')
     expect(markup).not.toContain('id="quality-tab-acciones"')
+  })
+
+  it('enables progressive tabs from persisted team, plan and execution facts', () => {
+    const planned = enabledAuditSections({ ...audit, status: 'PLANNED' } as Audit, { teamMembers: null, plan: null })
+    expect([...planned]).toEqual(['resumen'])
+
+    const inProgress = enabledAuditSections(audit, { teamMembers: [], plan: null })
+    expect([...inProgress]).toEqual(['resumen', 'equipo'])
+
+    const completedPlan = {
+      status: 'APPROVED',
+      activities: [{ status: 'COMPLETED', execution: { result: 'SATISFACTORY', actualStart: '2026-03-02T00:00:00.000Z' } }],
+    }
+    const allStages = enabledAuditSections(audit, {
+      teamMembers: [{ role: 'LEAD', independenceStatus: 'CLEAR' }],
+      plan: completedPlan,
+    } as never)
+    expect([...allStages]).toEqual(['resumen', 'equipo', 'plan', 'checklist', 'hallazgos', 'informe'])
   })
 
   it('shows the selected company in the compact dossier header', () => {
@@ -178,7 +196,7 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('Fuente documental')
     expect(markup).toContain('Editar respuesta')
     expect(markup).toContain('Gestionar hallazgo')
-    expect(markup).toContain('Nueva pregunta')
+    expect(markup).toContain('Añadir pregunta manual')
     expect(markup).toContain('Sugerir con IA-Checky')
     expect(markup).toContain('Filtros del checklist')
     expect(markup).toContain('Buscar')
@@ -188,12 +206,31 @@ describe('AuditDetailView rendering', () => {
     expect(markup).not.toContain('>Evidencia<')
   })
 
-  it('keeps planned checklist responses read-only while allowing preparation controls', () => {
-    const markup = render({ audit: { ...audit, status: 'PLANNED' } as Audit, initialSection: 'checklist' })
-    expect(markup).toContain('La auditoría está planificada')
-    expect(markup).toContain('Añadir lista')
-    expect(markup).not.toContain('aria-label="Resultado de ¿Se documenta el proceso?"')
-    expect(markup).toContain('No conforme')
+  it('keeps questions with different IDs even when their text is identical', () => {
+    const duplicateTextAudit = {
+      ...audit,
+      checklists: [
+        ...audit.checklists!,
+        {
+          id: 'checklist-2',
+          name: 'Lista de actividad',
+          items: [{ ...audit.checklists![0].items[0], id: 'item-3', checklistId: 'checklist-2', criteria: 'Criterio del proceso comercial.', position: 1 }],
+        },
+      ],
+    } as unknown as Audit
+    const markup = render({ audit: duplicateTextAudit, initialSection: 'checklist' })
+
+    expect(markup).toContain('id="quality-item-item-1"')
+    expect(markup).toContain('id="quality-item-item-3"')
+  })
+
+  it('renders a complete planned audit dossier without an auditor team', () => {
+    const markup = render({ audit: { ...audit, status: 'PLANNED', leadAuditor: null, responsible: null } as Audit, initialSection: 'checklist' })
+    expect(markup).toContain('id="quality-panel-resumen"')
+    expect(markup).not.toContain('id="quality-panel-checklist"')
+    expect(markup).toContain('AUD-001')
+    expect(markup).toContain('Auditoría interna de calidad')
+    expect(markup).toContain('Inicia la auditoría')
   })
 
   it('renders the Checky generation action only in the editable checklist', () => {
@@ -201,8 +238,9 @@ describe('AuditDetailView rendering', () => {
     const readonly = render({ initialSection: 'checklist', canWrite: false })
     expect(editable).toContain('Sugerir con IA-Checky')
     expect(readonly).not.toContain('Sugerir con IA-Checky')
-    expect(editable).toContain('Nueva pregunta')
-    expect(readonly).not.toContain('Nueva pregunta')
+    expect(editable).toContain('Añadir pregunta manual')
+    expect(readonly).not.toContain('Añadir pregunta manual')
+    expect(editable).not.toContain('Añadir lista')
   })
 
   it('identifies Checky questions from the persisted checklist contract', () => {

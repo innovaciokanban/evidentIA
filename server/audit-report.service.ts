@@ -176,7 +176,7 @@ const officialFromSource = (source: ReportSource) => {
     objectives: source.objectives,
     scope: source.scope,
     criteria: source.criteria,
-    dates: { plannedDate: iso(source.plannedDate), startDate: iso(source.startDate) },
+    dates: { plannedDate: iso(source.plannedDate), plannedEndDate: iso(source.plannedEndDate), startDate: iso(source.startDate) },
     team: source.teamMembers.map((member) => ({
       id: member.id,
       auditorId: member.auditorId,

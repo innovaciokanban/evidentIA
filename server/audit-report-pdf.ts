@@ -59,7 +59,7 @@ export const generateAuditReportPdf = (snapshot: AuditReportSnapshot, version: n
   heading('Identificacion')
   text(`${official.identification.code} · ${official.identification.title}`, 11, true)
   text(`Proceso: ${official.identification.process.code ?? 'Sin codigo'} · ${official.identification.process.name}`)
-  text(`Tipo: ${valueLabel(official.identification.auditType)} | Fecha planificada: ${dateLabel(official.dates.plannedDate)} | Inicio: ${dateLabel(official.dates.startDate)}`)
+  text(`Tipo: ${valueLabel(official.identification.auditType)} | Periodo planificado: ${dateLabel(official.dates.plannedDate)} - ${dateLabel(official.dates.plannedEndDate ?? null)} | Inicio real: ${dateLabel(official.dates.startDate)}`)
   paragraph('Alcance', official.scope)
   paragraph('Objetivos', official.objectives)
   paragraph('Criterios', official.criteria)

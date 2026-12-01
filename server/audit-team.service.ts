@@ -320,11 +320,9 @@ export const registerAuditTeamRoutes = ({ app, db, authMiddleware, adminMiddlewa
       const audit = await findAudit(tx, request, String(request.params.auditId))
       await lockAuditForUpdate(tx, audit.id)
       const existing = await findMember(tx, audit, String(request.params.memberId), true)
-      const declaration = parsed.data.declaration !== undefined ? parsed.data.declaration : existing.independenceDeclaration
       const conflictDescription = parsed.data.conflictDescription !== undefined ? parsed.data.conflictDescription : existing.conflictDescription
       const mitigationMeasures = parsed.data.mitigationMeasures !== undefined ? parsed.data.mitigationMeasures : existing.mitigationMeasures
       const status = parsed.data.status as AuditIndependenceStatus
-      if (status !== 'PENDING' && !declaration?.trim()) throw new AuditTeamError(400, 'An independence declaration is required')
       if ((status === 'CONFLICT' || status === 'MITIGATED') && !conflictDescription?.trim()) throw new AuditTeamError(400, 'A conflict description is required')
       if (status === 'MITIGATED' && !mitigationMeasures?.trim()) throw new AuditTeamError(400, 'Mitigation measures are required')
       const changes: Array<Record<string, unknown>> = [{ field: 'independenceStatus', previousValue: existing.independenceStatus, newValue: status }]

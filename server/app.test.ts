@@ -198,7 +198,7 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
   const storedNotifications: StoredNotification[] = []
   let storedCheckyMessages: typeof checkyMessageFixture[] = []
   /** A qué diagnóstico pertenece cada sesión, que es el filtro que usa la priorización. */
-  let storedCheckySessionOwners: Record<string, string> = { [checkySessionFixture.id]: diagnostic.id }
+  const storedCheckySessionOwners: Record<string, string> = { [checkySessionFixture.id]: diagnostic.id }
   let storedCrossWeightings: typeof crossWeightingFixture[] = []
   let storedStrategyWeightings: typeof strategyWeightingFixture[] = []
   type StoredStrategicObjectiveSuggestion = {
@@ -267,10 +267,22 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
     ticket: approval.ticketId ? (() => { const stored = storedTickets.find((item) => item.id === approval.ticketId); return stored ? normalizeTicket(stored, stored.createdById, stored.assignedToId) : null })() : null,
     riskApproval: null,
   })
-  const matchesAssignmentWhere = (approval: StoredAssignmentApproval, where: any): boolean => {
+  type AssignmentWhere = {
+    AND?: AssignmentWhere[]
+    OR?: AssignmentWhere[]
+    id?: string
+    ticketId?: string | { not?: string | null }
+    requestedById?: string
+    proposedAssigneeId?: string
+    status?: string
+    ticket?: { OR?: Array<{ assignedToId?: string | null; createdBy?: { companyId?: string }; assignedTo?: { companyId?: string } }> }
+    requestedBy?: { OR?: Array<{ companyId?: string; role?: Role }>; companyId?: string }
+    proposedAssignee?: { companyId?: string }
+  }
+  const matchesAssignmentWhere = (approval: StoredAssignmentApproval, where: AssignmentWhere | undefined): boolean => {
     if (!where) return true
-    if (where.AND && !where.AND.every((part: any) => matchesAssignmentWhere(approval, part))) return false
-    if (where.OR && !where.OR.some((part: any) => matchesAssignmentWhere(approval, part))) return false
+    if (where.AND && !where.AND.every((part) => matchesAssignmentWhere(approval, part))) return false
+    if (where.OR && !where.OR.some((part) => matchesAssignmentWhere(approval, part))) return false
     if (where.id && approval.id !== where.id) return false
     if (where.ticketId && typeof where.ticketId === 'object' && where.ticketId.not === null && approval.ticketId === null) return false
     if (typeof where.ticketId === 'string' && approval.ticketId !== where.ticketId) return false
@@ -281,7 +293,7 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
       const stored = approval.ticketId ? storedTickets.find((item) => item.id === approval.ticketId) : null
       if (!stored) return false
       const normalized = normalizeTicket(stored, stored.createdById, stored.assignedToId)
-      if (where.ticket.OR && !where.ticket.OR.some((part: any) => {
+      if (where.ticket.OR && !where.ticket.OR.some((part) => {
         if (part.assignedToId === null) return normalized.assignedTo === null
         const expected = part.createdBy?.companyId ?? part.assignedTo?.companyId
         const actual = part.createdBy ? normalized.createdBy.companyId : normalized.assignedTo?.companyId
@@ -290,7 +302,7 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
     }
     if (where.requestedBy?.OR) {
       const user = users.find((item) => item.id === approval.requestedById)
-      if (!where.requestedBy.OR.some((part: any) => (part.companyId === undefined || user?.companyId === part.companyId) && (part.role === undefined || user?.role === part.role))) return false
+       if (!where.requestedBy.OR.some((part) => (part.companyId === undefined || user?.companyId === part.companyId) && (part.role === undefined || user?.role === part.role))) return false
     }
     if (where.proposedAssignee?.companyId) {
       if (users.find((user) => user.id === approval.proposedAssigneeId)?.companyId !== where.proposedAssignee.companyId) return false
@@ -452,8 +464,8 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
       count: vi.fn(async () => 1),
     },
     ticketAssignmentApproval: {
-      findFirst: vi.fn(async ({ where }: { where?: any } = {}) => storedAssignmentApprovals.find((approval) => matchesAssignmentWhere(approval, where)) ? assignmentApprovalView(storedAssignmentApprovals.find((approval) => matchesAssignmentWhere(approval, where))!) : null),
-      findMany: vi.fn(async ({ where }: { where?: any } = {}) => storedAssignmentApprovals.filter((approval) => matchesAssignmentWhere(approval, where)).map(assignmentApprovalView)),
+       findFirst: vi.fn(async ({ where }: { where?: AssignmentWhere } = {}) => storedAssignmentApprovals.find((approval) => matchesAssignmentWhere(approval, where)) ? assignmentApprovalView(storedAssignmentApprovals.find((approval) => matchesAssignmentWhere(approval, where))!) : null),
+       findMany: vi.fn(async ({ where }: { where?: AssignmentWhere } = {}) => storedAssignmentApprovals.filter((approval) => matchesAssignmentWhere(approval, where)).map(assignmentApprovalView)),
       findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
         const approval = storedAssignmentApprovals.find((item) => item.id === where.id)
         return approval ? assignmentApprovalView(approval) : null
@@ -464,7 +476,7 @@ function makeDb(role: Role = 'SUPERUSER', ticketOwnerId = member.id, ticketAssig
         storedAssignmentApprovals.push(approval)
         return approval
       }),
-      updateMany: vi.fn(async ({ where, data }: { where: any; data: Partial<StoredAssignmentApproval> }) => {
+       updateMany: vi.fn(async ({ where, data }: { where: AssignmentWhere; data: Partial<StoredAssignmentApproval> }) => {
         const targets = storedAssignmentApprovals.filter((approval) => matchesAssignmentWhere(approval, where))
         for (const approval of targets) Object.assign(approval, data, { updatedAt: new Date() })
         return { count: targets.length }
@@ -2226,8 +2238,8 @@ describe('AI analysis service and API', () => {
     let contextualPrompt = ''
     const client = {
       responses: {
-        create: vi.fn(async ({ input }: { input: string }) => {
-          contextualPrompt = input
+         create: vi.fn(async (request: unknown) => {
+           contextualPrompt = String((request as { input?: unknown }).input ?? '')
           return { output_text: JSON.stringify({ proposals: [], missingInformation: [] }) }
         }),
       },
@@ -2240,7 +2252,8 @@ describe('AI analysis service and API', () => {
         type: 'OPENING_MEETING',
         title: 'Reunión de apertura',
         description: 'Alinear alcance y criterios.',
-        process: null,
+         process: null,
+         customProcess: null,
         requestedDimension: 'COMPLIANCE',
       },
       processes: [{ id: sourceId, code: 'PROC-01', name: 'Proceso principal', objective: 'Gestionar', description: null, sipoc: [], risks: [] }],
@@ -2285,7 +2298,8 @@ describe('AI analysis service and API', () => {
         type: 'PROCESS_REVIEW',
         title: 'Process review',
         description: null,
-        process: null,
+         process: null,
+         customProcess: null,
         requestedDimension: 'COMPLIANCE',
       },
       processes: [],
@@ -2470,7 +2484,7 @@ describe('AI analysis service and API', () => {
     await agent.post('/api/auth/login').send({ email: admin.email, password: 'Password123!' })
 
     const read = await agent.get(`/api/diagnostics/${diagnostic.id}/ai-analysis`)
-    const visible = JSON.stringify({ ...read.body.analysis, keyFindings: read.body.analysis.keyFindings.map(({ evidenceIds, ...finding }: { evidenceIds: string[]; finding: string; interpretation: string }) => finding) })
+     const visible = JSON.stringify({ ...read.body.analysis, keyFindings: read.body.analysis.keyFindings.map((finding: Record<string, unknown>) => Object.fromEntries(Object.entries(finding).filter(([key]) => key !== 'evidenceIds'))) })
 
     expect(read.status).toBe(200)
     expect(visible).not.toContain(supportId)
@@ -5007,10 +5021,13 @@ describe('GET /api/diagnostics/:id/strategies', () => {
     const strategyDescription = 'Estandarizar la apertura de cuentas con responsables y controles definidos.'
     await seedAcceptedCheckyStrategy(db, { suggestedStrategyTitle: 'Estandarizar la apertura de cuentas', suggestedStrategyDescription: strategyDescription })
     const storedPlans: Array<Record<string, unknown>> = []
-    const planDelegate = db.actionPlan as unknown as { findMany: { mockImplementation: (implementation: (input?: any) => Promise<unknown[]>) => unknown }; findUnique: { mockImplementation: (implementation: (input: any) => Promise<unknown>) => unknown }; create: { mockImplementation: (implementation: (input: any) => Promise<unknown>) => unknown } }
+     type PlanWhere = { strategySource?: string; id?: string; diagnosticId_strategySource_strategySourceRef?: { diagnosticId: string; strategySource: string; strategySourceRef: string } }
+     type PlanInput = { where?: PlanWhere; data?: Record<string, unknown> }
+     const planDelegate = db.actionPlan as unknown as { findMany: { mockImplementation: (implementation: (input?: PlanInput) => Promise<unknown[]>) => unknown }; findUnique: { mockImplementation: (implementation: (input: PlanInput) => Promise<unknown>) => unknown }; create: { mockImplementation: (implementation: (input: PlanInput) => Promise<unknown>) => unknown } }
     planDelegate.findMany.mockImplementation(async ({ where } = {}) => where?.strategySource ? storedPlans : storedPlans)
-    planDelegate.findUnique.mockImplementation(async ({ where }) => {
-      if (where.id) return storedPlans.find((plan) => plan.id === where.id) ?? null
+     planDelegate.findUnique.mockImplementation(async ({ where }: PlanInput) => {
+       if (!where) return null
+       if (where.id) return storedPlans.find((plan) => plan.id === where.id) ?? null
       return storedPlans.find((plan) => plan.diagnosticId === where.diagnosticId_strategySource_strategySourceRef?.diagnosticId && plan.strategySource === where.diagnosticId_strategySource_strategySourceRef?.strategySource && plan.strategySourceRef === where.diagnosticId_strategySource_strategySourceRef?.strategySourceRef) ?? null
     })
     planDelegate.create.mockImplementation(async ({ data }) => {

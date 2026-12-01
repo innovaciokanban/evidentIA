@@ -7,6 +7,7 @@
  */
 export type NotificationTarget =
   | { kind: 'approval'; approvalId: string }
+  | { kind: 'audit-plan-approval'; auditId: string; approvalId: string }
   | { kind: 'risk'; processId: string; riskId: string; section: 'residual' | null }
   | { kind: 'assignment-approval'; ticketId: string }
   | { kind: 'ticket'; ticketId: string }
@@ -14,6 +15,10 @@ export type NotificationTarget =
 export const parseNotificationLink = (link: string): NotificationTarget | null => {
   const [section, firstId, secondId, subsection] = link.split('/').map((segment) => segment.trim()).filter((segment) => segment.length > 0)
   if (section === 'approvals' && firstId) return { kind: 'approval', approvalId: firstId }
+  if (section === 'audit-plans' && firstId && secondId === 'plan' && subsection === 'approval') {
+    const approvalId = link.split('/').map((segment) => segment.trim()).filter((segment) => segment.length > 0)[4]
+    if (approvalId) return { kind: 'audit-plan-approval', auditId: firstId, approvalId }
+  }
   if (section === 'risks' && firstId && secondId) {
     return { kind: 'risk', processId: firstId, riskId: secondId, section: subsection === 'residual' ? 'residual' : null }
   }

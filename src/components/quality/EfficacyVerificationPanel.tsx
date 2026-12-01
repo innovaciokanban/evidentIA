@@ -59,7 +59,7 @@ const completionRequestError = (error: unknown) => {
   return messages.find(([source]) => message.includes(source))?.[1] ?? message
 }
 
-export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice }: {
+export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice, onRequestTreatment }: {
   auditId: string
   finding: AuditFinding
   users: QualityUser[]

@@ -44,7 +44,6 @@ type AuditPlanActivityExecutionProps = {
   onRequestChecklistProposals: (activity: AuditPlanActivity) => void
   onCreateFinding: (activity: AuditPlanActivity) => void
   onOpenFinding: (findingId: string) => void
-  onCreateEvidence?: (activity: AuditPlanActivity) => void
   onOpenEvidence?: (kind: 'url' | 'pdf', evidenceId: string) => void
 }
 
@@ -61,11 +60,11 @@ const formatExecutionDate = (value: string | null | undefined): string => value
   ? new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value))
   : 'Pendiente'
 
-export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, readOnly, onUpdated, onNotice, onOpenChecklistItem, onCreateChecklistItem, onRequestChecklistProposals, onCreateFinding, onOpenFinding, onCreateEvidence = () => {}, onOpenEvidence = () => {} }: AuditPlanActivityExecutionProps) {
+export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, readOnly, onUpdated, onNotice, onOpenChecklistItem, onCreateChecklistItem, onRequestChecklistProposals, onCreateFinding, onOpenFinding, onOpenEvidence = () => {} }: AuditPlanActivityExecutionProps) {
   const execution = activity.execution
   const [result, setResult] = useState<AuditActivityExecutionResult | ''>(execution?.result ?? '')
   const [observations, setObservations] = useState(execution?.observations ?? '')
-  const [linkedIds, setLinkedIds] = useState<ResourceIds>(() => resourceIdsFromActivity(activity))
+  const linkedIds = resourceIdsFromActivity(activity)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [findingPickerOpen, setFindingPickerOpen] = useState(false)
@@ -172,11 +171,9 @@ export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, re
         method: 'PUT',
         body: JSON.stringify({ [field]: ids }),
       })
-      setLinkedIds(resourceIdsFromActivity(response.plan.activities.find((item) => item.id === activity.id) ?? activity))
-      onUpdated(response.plan)
+       onUpdated(response.plan)
       onNotice(`${resourceLabels[resource]} actualizados.`)
     } catch (requestError) {
-      setLinkedIds(resourceIdsFromActivity(activity))
       setError(errorMessage(requestError, `No se pudieron actualizar ${resourceLabels[resource].toLowerCase()}.`))
     } finally {
       setBusy(false)
@@ -187,12 +184,7 @@ export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, re
     const next = linkedIds[resource].includes(id)
       ? linkedIds[resource].filter((current) => current !== id)
       : [...linkedIds[resource], id]
-    setLinkedIds((current) => ({ ...current, [resource]: next }))
     void replaceResources(resource, next)
-  }
-
-  function focusEvidencePicker() {
-    document.getElementById('audit-plan-evidence-selector')?.scrollIntoView({ behavior: 'smooth', block: 'center' })
   }
 
   return (
@@ -210,15 +202,13 @@ export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, re
         <div className="audit-plan-checklist-actions" aria-label="Acciones de la actividad">
           <div>
             <strong>Recursos oficiales</strong>
-            <span>Registra hallazgos y vincula recursos sin crear copias para esta actividad.</span>
+             <span>Registra preguntas y vincula hallazgos a esta actividad</span>
           </div>
           <div className="audit-plan-checklist-action-buttons">
             <button type="button" className="button secondary small-button" onClick={() => onCreateChecklistItem(activity)}>Añadir pregunta manual</button>
             <button type="button" className="button secondary small-button" onClick={() => onRequestChecklistProposals(activity)}>Solicitar preguntas a Checky</button>
             <button type="button" className="button secondary small-button" onClick={() => onCreateFinding(activity)}>Nuevo hallazgo</button>
             <button type="button" className="button secondary small-button" onClick={() => setFindingPickerOpen((current) => !current)} aria-expanded={findingPickerOpen} aria-controls="audit-plan-findings-selector">Vincular hallazgo existente</button>
-            <button type="button" className="button secondary small-button" onClick={() => onCreateEvidence(activity)}>Añadir evidencia</button>
-            <button type="button" className="button secondary small-button" onClick={focusEvidencePicker}>Vincular evidencia existente</button>
           </div>
         </div>
       )}

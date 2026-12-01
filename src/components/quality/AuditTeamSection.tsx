@@ -25,12 +25,13 @@ type AuditTeamSectionProps = {
   companyId: string
   canWrite: boolean
   readOnly: boolean
+  onNavigationChanged?: () => void
 }
 
 type MemberUpdate = { role?: AuditTeamRole; observations?: string | null }
-type IndependenceUpdate = { status: AuditIndependenceStatus; declaration: string | null; conflictDescription: string | null; mitigationMeasures: string | null }
+type IndependenceUpdate = { status: AuditIndependenceStatus; conflictDescription: string | null; mitigationMeasures: string | null }
 
-export function AuditTeamSection({ auditId, companyId, canWrite, readOnly }: AuditTeamSectionProps) {
+export function AuditTeamSection({ auditId, companyId, canWrite, readOnly, onNavigationChanged }: AuditTeamSectionProps) {
   const [members, setMembers] = useState<AuditTeamMember[]>([])
   const [history, setHistory] = useState<AuditTeamMember[]>([])
   const [auditors, setAuditors] = useState<Auditor[]>([])
@@ -93,6 +94,7 @@ export function AuditTeamSection({ auditId, companyId, canWrite, readOnly }: Aud
 
   async function refreshAfterChange(message: string) {
     await loadTeam()
+    onNavigationChanged?.()
     setNotice(message)
     setActionError('')
   }

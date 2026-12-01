@@ -28,6 +28,14 @@ describe('parseNotificationLink', () => {
     expect(parseNotificationLink('tickets/cmticket000000000000001')).toEqual({ kind: 'ticket', ticketId: 'cmticket000000000000001' })
   })
 
+  it('interpreta el enlace de aprobación de un plan y abre su expediente', () => {
+    expect(parseNotificationLink('audit-plans/cmaudit000000000000000001/plan/approval/cmapproval000000000000001')).toEqual({
+      kind: 'audit-plan-approval',
+      auditId: 'cmaudit000000000000000001',
+      approvalId: 'cmapproval000000000000001',
+    })
+  })
+
   it('lleva una solicitud de asignación a la sección de asignaciones', () => {
     expect(parseNotificationLink('tickets/cmticket000000000000001/assignment-request/audit/cmrecipient')).toEqual({ kind: 'assignment-approval', ticketId: 'cmticket000000000000001' })
   })

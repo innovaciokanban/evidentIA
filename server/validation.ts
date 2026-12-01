@@ -525,6 +525,18 @@ export const auditPlanUpdateSchema = auditPlanCreateSchema.partial().strict().re
 )
 
 export const auditPlanStatusChangeSchema = z.object({ status: auditPlanStatusSchema }).strict()
+export const auditPlanApprovalRequestSchema = z.object({
+  approverId: idReference,
+  requestComment: auditPlanOptionalText(5000),
+}).strict()
+export const auditPlanApprovalDecisionSchema = z.object({
+  decision: z.enum(['APPROVED', 'RETURNED']),
+  resolutionComment: auditPlanOptionalText(5000),
+}).strict().superRefine((value, context) => {
+  if (value.decision === 'RETURNED' && (!value.resolutionComment || value.resolutionComment.trim().length < 3)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['resolutionComment'], message: 'A return comment is required' })
+  }
+})
 
 const auditPlanActivityFields = {
   position: z.coerce.number().int().min(0).max(10000).optional(),
@@ -572,20 +584,35 @@ const auditFields = {
   objectives: z.string().trim().max(2000).nullable().optional(),
   criteria: auditText(2000),
   plannedDate: z.coerce.date().nullable().optional(),
+  plannedEndDate: z.coerce.date().nullable().optional(),
   leadAuditorId: auditUserId,
   responsibleId: auditUserId,
 }
 
+const validateAuditPeriod = (value: { plannedDate?: Date | null; plannedEndDate?: Date | null }, context: z.RefinementCtx) => {
+  if (value.plannedDate && value.plannedEndDate && value.plannedEndDate < value.plannedDate) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['plannedEndDate'], message: 'Planned end date must be on or after the planned start date' })
+  }
+  if ((value.plannedDate === undefined || value.plannedDate === null) && value.plannedEndDate !== undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['plannedDate'], message: 'Planned start date is required when a planned end date is provided' })
+  }
+  if ((value.plannedEndDate === undefined || value.plannedEndDate === null) && value.plannedDate !== undefined) {
+    context.addIssue({ code: z.ZodIssueCode.custom, path: ['plannedEndDate'], message: 'Planned end date is required when a planned start date is provided' })
+  }
+}
+
 export const auditCreateSchema = z.object({
   ...auditFields,
+  plannedDate: z.coerce.date(),
+  plannedEndDate: z.coerce.date(),
   // Procesos y procedimientos adicionales que quedan vinculados en la MISMA transacción del alta.
   // El proceso principal viaja en la ruta (o en processId para la variante /api/audits) y no se
   // duplica aquí; la API valida que todos pertenezcan a la empresa de la auditoría.
   processIds: auditIdList.optional(),
   procedureIds: auditIdList.optional(),
-})
+}).superRefine(validateAuditPeriod)
 
-export const auditUpdateSchema = z.object(auditFields).partial().refine(
+export const auditUpdateSchema = z.object(auditFields).partial().superRefine(validateAuditPeriod).refine(
   (value) => Object.keys(value).length > 0,
   'At least one audit field is required',
 )

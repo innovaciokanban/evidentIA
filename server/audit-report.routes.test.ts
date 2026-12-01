@@ -17,9 +17,9 @@ vi.mock('./evidence-provider.js', () => ({
 
 const companyId = 'company-1'
 const foreignCompanyId = 'company-2'
-const admin = { id: 'admin-1', name: 'Company Admin', email: 'admin@test.local', role: 'COMPANY_ADMIN' as Role, companyId }
-const foreignAdmin = { id: 'admin-2', name: 'Foreign Admin', email: 'foreign@test.local', role: 'COMPANY_ADMIN' as Role, companyId: foreignCompanyId }
-const member = { id: 'member-1', name: 'Company Member', email: 'member@test.local', role: 'COMPANY_USER' as Role, companyId }
+const admin = { id: 'admin-1', name: 'Company Admin', email: 'admin@test.local', role: 'COMPANY_ADMIN' as Role, companyId, isActive: true }
+const foreignAdmin = { id: 'admin-2', name: 'Foreign Admin', email: 'foreign@test.local', role: 'COMPANY_ADMIN' as Role, companyId: foreignCompanyId, isActive: true }
+const member = { id: 'member-1', name: 'Company Member', email: 'member@test.local', role: 'COMPANY_USER' as Role, companyId, isActive: true }
 
 const sourceFor = (auditId: string, sourceCompanyId = companyId) => ({
   id: auditId,

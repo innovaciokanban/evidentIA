@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 import { api, ApiError, apiUrl } from '../../api'
 import type { AuditReport, AuditReportEditable, AuditReportSnapshot } from '../../types'
 import { askConfirm } from '../ui/useConfirm'
+import { formatAuditPlannedPeriod } from './quality.model'
 
 const emptyEditable: AuditReportEditable = { executiveSummary: '', conclusions: '', recommendations: '' }
 const statusLabels = { DRAFT: 'Borrador', IN_REVIEW: 'En revisión', APPROVED: 'Aprobado' } as const
@@ -227,7 +228,7 @@ export function AuditReportPanel({ auditId, canWrite, onError, onNotice }: { aud
                 <div><div><span>Hallazgos resueltos</span><strong>{findingsResolvedPercent}%</strong></div><span className="audit-report-chart-track" role="progressbar" aria-label={`Hallazgos resueltos ${findingsResolvedPercent}%`} aria-valuenow={findingsResolvedPercent} aria-valuemin={0} aria-valuemax={100}><i className="findings" style={{ width: `${findingsResolvedPercent}%` }} /></span><small>{official.results.findingsTotal - official.results.findingsOpen} de {official.results.findingsTotal} hallazgos</small></div>
               </section>
               <div className="audit-report-official-grid">
-                <section className="audit-report-section"><div className="audit-report-section-heading"><div><p className="detail-label">SÍNTESIS DEL AUDITOR</p><h3>Lectura oficial del expediente</h3></div><span>{official.findings.length} hallazgos</span></div><dl className="audit-report-facts"><div><dt>Alcance</dt><dd>{official.scope}</dd></div><div><dt>Criterios</dt><dd>{official.criteria}</dd></div><div><dt>Fechas</dt><dd>{formatDate(official.dates.startDate)} · planificada {formatDate(official.dates.plannedDate)}</dd></div></dl></section>
+                 <section className="audit-report-section"><div className="audit-report-section-heading"><div><p className="detail-label">SÍNTESIS DEL AUDITOR</p><h3>Lectura oficial del expediente</h3></div><span>{official.findings.length} hallazgos</span></div><dl className="audit-report-facts"><div><dt>Alcance</dt><dd>{official.scope}</dd></div><div><dt>Criterios</dt><dd>{official.criteria}</dd></div><div><dt>Fechas</dt><dd>{formatDate(official.dates.startDate)} · planificada {formatAuditPlannedPeriod(official.dates.plannedDate, official.dates.plannedEndDate ?? null, formatDate)}</dd></div></dl></section>
                 <section className="audit-report-section"><div className="audit-report-section-heading"><div><p className="detail-label">DOCUMENTACIÓN</p><h3>Fuentes consolidadas</h3></div></div><div className="audit-report-source-list"><span>{official.checklists.length} checklist</span><span>{official.evidences.length + official.evidenceFiles.length} evidencias</span><span>{official.processes.length} procesos</span><span>{official.procedures.length} procedimientos</span></div></section>
               </div>
 

@@ -35,6 +35,7 @@ type View = 'dashboard' | 'tickets' | 'approvals' | 'companies' | 'diagnostics' 
 type DiagStage = 'diagnostico' | 'dofa' | 'recomendaciones' | 'planes'
 
 type CompaniesIntent = { kind: 'create-company' } | { kind: 'create-diagnostic' } | { kind: 'open-company'; companyId: string } | { kind: 'open-first-diagnostic' } | { kind: 'open-diagnostic'; companyId: string; diagnosticId: string }
+type QualityIntent = { auditId: string; section: 'plan' }
 
 type DetailIntent = { kind: 'create-diagnostic' } | { kind: 'open-first-diagnostic' } | { kind: 'open-diagnostic'; diagnosticId: string }
 
@@ -232,6 +233,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [mobileMenu, setMobileMenu] = useState(false)
   const [companiesIntent, setCompaniesIntent] = useState<CompaniesIntent | null>(null)
   const consumeCompaniesIntent = useCallback(() => setCompaniesIntent(null), [])
+  const [qualityIntent, setQualityIntent] = useState<QualityIntent | null>(null)
   const [diagnosticActive, setDiagnosticActive] = useState(false)
   const [diagStage, setDiagStage] = useState<DiagStage>('diagnostico')
   // Notificaciones in-app + contador de aprobaciones pendientes del menú. Se cargan juntas en el
@@ -278,6 +280,10 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     if (target?.kind === 'assignment-approval') {
       setAssignmentApprovalTicketId(target.ticketId)
       navigateToView('approvals')
+    }
+    if (target?.kind === 'audit-plan-approval') {
+      setQualityIntent({ auditId: target.auditId, section: 'plan' })
+      navigateToView('quality')
     }
     if (target?.kind === 'risk') {
       setRiskIntent({ processId: target.processId, riskId: target.riskId, section: target.section })
@@ -425,7 +431,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         {view === 'approvals' && <ApprovalsHub user={user} initialApprovalId={approvalFocusId} onConsumeInitialApprovalId={consumeApprovalFocus} initialAssignmentTicketId={assignmentApprovalTicketId} onConsumeInitialAssignmentTicketId={consumeAssignmentApprovalTicketId} onOpenRisk={openRisk} onOpenTicket={openTicket} onChanged={() => void refreshInbox()} />}
         {view === 'diagnostics' && <DiagnosticsPage user={user} onDiagnosticActiveChange={setDiagnosticActive} diagStage={diagStage} onDiagStageChange={setDiagStage} />}
         {view === 'processes' && <ProcessesPage user={user} riskIntent={riskIntent} onConsumeRiskIntent={consumeRiskIntent} onOpenApproval={openApproval} onOpenTicket={openTicket} onOpenCompanyDiagnostics={openCompanyDiagnostics} />}
-        {view === 'quality' && <QualityPage user={user} />}
+        {view === 'quality' && <QualityPage user={user} qualityIntent={qualityIntent} />}
         {view === 'learning' && <LearningPage user={user} />}
         {(view === 'companies' || view === 'swot' || view === 'recommendations' || view === 'action-plans') && (
           <Companies user={user} intent={companiesIntent} onConsumeIntent={consumeCompaniesIntent} diagnosticActive={diagnosticActive} onDiagnosticActiveChange={setDiagnosticActive} diagStage={diagStage} onDiagStageChange={setDiagStage} />

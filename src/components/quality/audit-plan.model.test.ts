@@ -5,6 +5,10 @@ import {
   activityDraftFromActivity,
   independenceSummary,
   independenceSummaryLabel,
+  otherProcessOption,
+  otherProcessNotePrefix,
+  serializeActivityLocation,
+  serializeActivityNotes,
   validateActivityDraft,
   type AuditPlanActivityDraft,
 } from './audit-plan.model'
@@ -16,8 +20,12 @@ const draft = (overrides: Partial<AuditPlanActivityDraft> = {}): AuditPlanActivi
   scheduledStart: '2026-11-21T09:00',
   scheduledEnd: '2026-11-21T10:00',
   location: '',
+  locationMode: '',
+  locationDetails: '',
+  locationOtherDescription: '',
   responsibleId: '',
   processId: '',
+  otherProcess: '',
   auditorIds: [],
   notes: '',
   ...overrides,
@@ -84,7 +92,17 @@ describe('audit-plan.model', () => {
     expect(validateActivityDraft(draft({ title: 'No' }))).toContain('al menos 3')
     expect(validateActivityDraft(draft({ scheduledStart: '', scheduledEnd: '' }))).toContain('fecha y hora')
     expect(validateActivityDraft(draft({ scheduledStart: '2026-11-21T11:00', scheduledEnd: '2026-11-21T10:00' }))).toContain('posterior')
+    expect(validateActivityDraft(draft({ locationMode: 'OTHER' }))).toContain('modalidad')
+    expect(validateActivityDraft(draft({ processId: otherProcessOption }))).toContain('proceso vinculado')
     expect(validateActivityDraft(draft())).toBe('')
+  })
+
+  it('serializes compatible custom process and location values without changing the API shape', () => {
+    const custom = draft({ processId: otherProcessOption, otherProcess: 'Gestión de proveedores externos', locationMode: 'OTHER', locationOtherDescription: 'Telefónica', locationDetails: 'https://meet.example.com/auditoria', notes: `${otherProcessNotePrefix}Valor antiguo\nConfirmar participantes.` })
+    expect(serializeActivityLocation(custom)).toBe('Otro · Telefónica · Ubicación: https://meet.example.com/auditoria')
+    expect(serializeActivityNotes(custom)).toBe('[EVIDENTIA:PROCESO_NO_CATALOGADO] Gestión de proveedores externos\nConfirmar participantes.')
+    const hydrated = activityDraftFromActivity(activity({ location: 'Otro · Teleconferencia · Ubicación: https://meet.example.com/revision', notes: '[EVIDENTIA:PROCESO_NO_CATALOGADO] Gestión documental\nNota existente' }))
+    expect(hydrated).toMatchObject({ processId: otherProcessOption, otherProcess: 'Gestión documental', locationMode: 'OTHER', locationOtherDescription: 'Teleconferencia', locationDetails: 'https://meet.example.com/revision', notes: 'Nota existente' })
   })
 
   it('sorts active agenda items and excludes retired activities', () => {

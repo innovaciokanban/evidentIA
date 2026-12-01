@@ -13,7 +13,7 @@ const finding = {
 
 describe('EfficacyVerificationPanel', () => {
   it('renders completed actions as available for a future efficacy evaluation', () => {
-    const markup = renderToStaticMarkup(<EfficacyVerificationPanel auditId="audit-1" finding={finding} users={[{ id: 'user-1', name: 'Auditor', email: 'auditor@example.com', companyId: 'company-1', role: 'COMPANY_ADMIN', isActive: true }]} canWrite onChanged={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
+     const markup = renderToStaticMarkup(<EfficacyVerificationPanel auditId="audit-1" finding={finding} users={[{ id: 'user-1', name: 'Auditor', companyId: 'company-1', isActive: true }]} canWrite onChanged={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
     expect(markup).toContain('Verificación integral de eficacia')
     expect(markup).toContain('Planificar evaluación')
     expect(markup).toContain('Control documental')
@@ -23,7 +23,7 @@ describe('EfficacyVerificationPanel', () => {
   it('shows in-progress controls and keeps terminal evaluations read-only', () => {
     const evaluation = {
       id: 'evaluation-1', auditId: 'audit-1', findingId: 'finding-1', actionId: 'action-1', status: 'COMPLETED', outcome: 'EFFECTIVE', responsible: { id: 'user-1', name: 'Auditor', isActive: true }, scheduledDate: null, methodology: 'RECORD_REVIEW', methodologyOther: null, observationPeriod: '30 días', observationStartDate: null, observationEndDate: null, scope: 'Muestra posterior', observations: null, conclusion: 'La acción fue eficaz.', recurrenceDetected: false, recurrenceDescription: null, recurrenceIdentifiedAt: null, startedAt: '', completedAt: '', completedBy: { id: 'user-1', name: 'Auditor', isActive: true }, createdBy: { id: 'user-1', name: 'Auditor', isActive: true }, criteria: [{ id: 'criterion-result-1', evaluationId: 'evaluation-1', criterionId: 'criterion-1', description: 'La recurrencia disminuye', expectedResult: 'No se repite', required: true, resultObtained: 'Sin recurrencia', measuredValue: '0', measurementUnit: 'casos', sampleSize: 20, isMet: true, observations: null, evaluatedBy: { id: 'user-1', name: 'Auditor', isActive: true }, evaluatedAt: '', createdAt: '', updatedAt: '', sourceCriterion: null }], progress: [], evidences: [], evidenceFiles: [], createdAt: '', updatedAt: '',
-    } as unknown as AuditFinding['efficacyEvaluations'][number]
+       } as unknown as NonNullable<AuditFinding['efficacyEvaluations']>[number]
     const markup = renderToStaticMarkup(<EfficacyVerificationPanel auditId="audit-1" finding={{ ...finding, efficacyEvaluations: [evaluation] }} users={[]} canWrite onChanged={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
     expect(markup).toContain('Evaluación finalizada en solo lectura')
     expect(markup).toContain('Eficaz')

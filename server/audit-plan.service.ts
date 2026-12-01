@@ -1,5 +1,6 @@
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express'
 import { AuditEventType, Prisma, type PrismaClient } from '@prisma/client'
+import { createNotificationIfAbsent } from './notifications.js'
 import {
   auditPlanActivityCreateSchema,
   auditPlanActivityAuditorsSchema,
@@ -9,6 +10,8 @@ import {
   auditActivityExecutionUpdateSchema,
   auditActivityResourceLinkSchema,
   auditPlanActivityUpdateSchema,
+  auditPlanApprovalDecisionSchema,
+  auditPlanApprovalRequestSchema,
   auditPlanCreateSchema,
   auditPlanStatusChangeSchema,
   auditPlanUpdateSchema,
@@ -18,6 +21,14 @@ import {
 const planInclude = {
   preparedBy: { select: { id: true, name: true, email: true, isActive: true } },
   approvedBy: { select: { id: true, name: true, email: true, isActive: true } },
+  approvalRequests: {
+    orderBy: { createdAt: 'desc' as const },
+    include: {
+      requestedBy: { select: { id: true, name: true, email: true, role: true, companyId: true, isActive: true } },
+      approver: { select: { id: true, name: true, email: true, role: true, companyId: true, isActive: true } },
+      decidedBy: { select: { id: true, name: true, email: true, role: true, companyId: true, isActive: true } },
+    },
+  },
   activities: {
     orderBy: [{ scheduledStart: 'asc' as const }, { position: 'asc' as const }, { createdAt: 'asc' as const }],
       include: {
@@ -138,12 +149,52 @@ const findPlan = async (db: AuditPlanDb, audit: AuditContext): Promise<PlanWithR
   return plan
 }
 
+const lockAndRefreshPlan = async (db: AuditPlanDb, audit: AuditContext): Promise<PlanWithRelations> => {
+  const initial = await findPlan(db, audit)
+  await lockPlanForUpdate(db, initial.id)
+  return findPlan(db, audit)
+}
+
 const assertAuditIsEditable = (audit: AuditContext) => {
   if (audit.status === 'CLOSED' || audit.status === 'CANCELLED') throw new AuditPlanError(409, 'A closed or cancelled audit cannot change its plan')
 }
 
 const assertPlanIsDraft = (plan: PlanWithRelations) => {
   if (plan.status !== 'DRAFT') throw new AuditPlanError(409, 'Only a draft audit plan can be edited')
+  if (plan.approvalRequests?.some((approval) => approval.status === 'PENDING')) throw new AuditPlanError(409, 'An audit plan with a pending approval request cannot be edited')
+}
+
+const isAuthorizedPlanApprover = (user: { role: string; companyId: string | null }, companyId: string): boolean =>
+  user.role === 'SUPERUSER' || (user.role === 'COMPANY_ADMIN' && user.companyId === companyId)
+
+const findAuthorizedApprover = async (db: AuditPlanDb, approverId: string, companyId: string) => {
+  const approver = await db.user.findUnique({
+    where: { id: approverId },
+    select: { id: true, name: true, email: true, role: true, companyId: true, isActive: true },
+  })
+  if (!approver || !approver.isActive || !isAuthorizedPlanApprover(approver, companyId)) throw new AuditPlanError(404, 'Authorized active approver not found')
+  return approver
+}
+
+const findPendingApproval = async (db: AuditPlanDb, auditPlanId: string) => db.auditPlanApproval.findFirst({
+  where: { auditPlanId, status: 'PENDING' },
+  orderBy: { createdAt: 'desc' },
+})
+
+const auditPlanApprovalLink = (auditId: string, approvalId: string): string => `audit-plans/${auditId}/plan/approval/${approvalId}`
+
+const closePendingApproval = async (db: AuditPlanDb, auditPlanId: string, actor: AuditPlanActor, resolutionComment: string) => {
+  const pending = await findPendingApproval(db, auditPlanId)
+  if (!pending) return null
+  return db.auditPlanApproval.update({
+    where: { id: pending.id },
+    data: {
+      status: 'CANCELLED',
+      decidedById: actor?.id ?? null,
+      decidedAt: new Date(),
+      resolutionComment,
+    },
+  })
 }
 
 const assertResponsible = async (db: AuditPlanDb, responsibleId: string | null | undefined, companyId: string) => {
@@ -238,6 +289,17 @@ const planView = (plan: PlanWithRelations) => ({
   preparedBy: plan.preparedBy,
   approvedBy: plan.approvedBy,
   approvedAt: plan.approvedAt,
+  approvalRequests: (plan.approvalRequests ?? []).map((approval) => ({
+    id: approval.id,
+    status: approval.status,
+    requestedAt: approval.requestedAt,
+    requestComment: approval.requestComment,
+    decidedAt: approval.decidedAt,
+    resolutionComment: approval.resolutionComment,
+    requestedBy: approval.requestedBy,
+    approver: approval.approver,
+    decidedBy: approval.decidedBy,
+  })),
   activities: plan.activities.map((activity) => ({
     id: activity.id,
     auditPlanId: activity.auditPlanId,
@@ -412,6 +474,22 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
     response.json({ plan: plan ? planView(plan) : null })
   }))
 
+  app.get('/api/audits/:auditId/plan/approval-candidates', authMiddleware, adminMiddleware, route(async (request, response) => {
+    const audit = await findAudit(db, request, String(request.params.auditId))
+    const candidates = await db.user.findMany({
+      where: {
+        isActive: true,
+        OR: [
+          { role: 'COMPANY_ADMIN', companyId: audit.companyId },
+          { role: 'SUPERUSER' },
+        ],
+      },
+      select: { id: true, name: true, email: true, role: true, companyId: true, isActive: true },
+      orderBy: { name: 'asc' },
+    })
+    response.json({ candidates: candidates.filter((candidate) => candidate.id !== request.user?.id) })
+  }))
+
   app.post('/api/audits/:auditId/plan', authMiddleware, adminMiddleware, route(async (request, response) => {
     const parsed = auditPlanCreateSchema.safeParse(request.body)
     if (!parsed.success) {
@@ -463,20 +541,149 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
       const existing = await findPlan(tx, audit)
-      assertPlanIsDraft(existing)
       await lockPlanForUpdate(tx, existing.id)
-      const updated = await tx.auditPlan.update({ where: { id: existing.id }, data: parsed.data, include: planInclude })
+      const locked = await findPlan(tx, audit)
+      assertPlanIsDraft(locked)
+      const updated = await tx.auditPlan.update({ where: { id: locked.id }, data: parsed.data, include: planInclude })
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_UPDATED,
         summary: 'Plan de auditoría actualizado',
         actor: request.user,
         changes: Object.keys(parsed.data).map((field) => ({ field })),
-        metadata: { planId: existing.id },
+        metadata: { planId: locked.id },
       })
       return updated
     })
     response.json({ plan: planView(plan) })
+  }))
+
+  app.post('/api/audits/:auditId/plan/approval-requests', authMiddleware, adminMiddleware, route(async (request, response) => {
+    const parsed = auditPlanApprovalRequestSchema.safeParse(request.body)
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Invalid audit plan approval request data', details: parsed.error.issues })
+      return
+    }
+    let warnings: string[] = []
+    try {
+      const plan = await runInTransaction(db, async (tx) => {
+        const audit = await findAudit(tx, request, String(request.params.auditId))
+        assertAuditIsEditable(audit)
+        await lockAuditForUpdate(tx, audit.id)
+        const initial = await findPlan(tx, audit)
+        await lockPlanForUpdate(tx, initial.id)
+        const existing = await findPlan(tx, audit)
+        if (existing.status !== 'DRAFT' && existing.status !== 'READY') throw new AuditPlanError(409, 'Only a draft or ready audit plan can request approval')
+        await findAuthorizedApprover(tx, parsed.data.approverId, audit.companyId)
+        if (parsed.data.approverId === request.user?.id) throw new AuditPlanError(409, 'The plan preparer cannot approve their own plan')
+        if (await findPendingApproval(tx, existing.id)) throw new AuditPlanError(409, 'This audit plan already has a pending approval request')
+        warnings = await assertPlanReady(tx, audit, existing)
+        const approval = await tx.auditPlanApproval.create({
+          data: {
+            auditPlanId: existing.id,
+            requestedById: request.user?.id ?? '',
+            approverId: parsed.data.approverId,
+            requestComment: parsed.data.requestComment ?? null,
+          },
+        })
+        const statusChanged = existing.status === 'DRAFT'
+        if (statusChanged) await tx.auditPlan.update({ where: { id: existing.id }, data: { status: 'READY' } })
+        await writeAuditEvent(tx, {
+          auditId: audit.id,
+          eventType: AuditEventType.AUDIT_PLAN_STATUS_CHANGED,
+          summary: statusChanged ? 'Plan de auditoría enviado a aprobación' : 'Aprobador asignado al plan de auditoría',
+          actor: request.user,
+          ...(statusChanged ? { changes: [{ field: 'status', previousValue: existing.status, newValue: 'READY' }] } : {}),
+          metadata: { planId: existing.id, approvalId: approval.id, action: 'APPROVAL_REQUESTED', approverId: approval.approverId, requestComment: approval.requestComment },
+        })
+        await createNotificationIfAbsent(tx, {
+          userId: approval.approverId,
+          title: 'Plan de auditoría pendiente de aprobación',
+          body: 'Hay un plan de auditoría listo para que revises su agenda, metodología e independencia.',
+          link: auditPlanApprovalLink(audit.id, approval.id),
+        }, { companyId: audit.companyId })
+        return tx.auditPlan.findUniqueOrThrow({ where: { id: existing.id }, include: planInclude })
+      })
+      response.status(201).json({ plan: planView(plan), ...(warnings.length > 0 ? { warnings } : {}) })
+    } catch (error) {
+      if (error instanceof AuditPlanError) throw error
+      if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'P2002') throw new AuditPlanError(409, 'This audit plan already has a pending approval request')
+      throw error
+    }
+  }))
+
+  app.post('/api/audit-plan-approvals/:approvalId/decision', authMiddleware, adminMiddleware, route(async (request, response) => {
+    const approvalId = idReference.safeParse(String(request.params.approvalId))
+    if (!approvalId.success) {
+      response.status(400).json({ error: 'Invalid audit plan approval id' })
+      return
+    }
+    const parsed = auditPlanApprovalDecisionSchema.safeParse(request.body)
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Invalid audit plan approval decision data', details: parsed.error.issues })
+      return
+    }
+    let warnings: string[] = []
+    const plan = await runInTransaction(db, async (tx) => {
+      const initialApproval = await tx.auditPlanApproval.findUnique({
+        where: { id: approvalId.data },
+        select: { id: true, auditPlanId: true, approverId: true, auditPlan: { select: { auditId: true } } },
+      })
+      if (!initialApproval) throw new AuditPlanError(404, 'Audit plan approval not found')
+      const audit = await findAudit(tx, request, initialApproval.auditPlan.auditId)
+      assertAuditIsEditable(audit)
+      await lockAuditForUpdate(tx, audit.id)
+      const initialPlan = await findPlan(tx, audit)
+      await lockPlanForUpdate(tx, initialPlan.id)
+      const existing = await findPlan(tx, audit)
+      const approval = await tx.auditPlanApproval.findUnique({
+        where: { id: approvalId.data },
+        select: { id: true, auditPlanId: true, requestedById: true, approverId: true, status: true },
+      })
+      if (!approval || approval.auditPlanId !== existing.id) throw new AuditPlanError(404, 'Audit plan approval not found')
+      if (approval.status !== 'PENDING') throw new AuditPlanError(409, 'This audit plan approval has already been decided')
+      if (existing.status !== 'READY') throw new AuditPlanError(409, 'Only a ready audit plan can be decided')
+      if (approval.approverId !== request.user?.id) throw new AuditPlanError(403, 'Only the designated approver can decide this request')
+      const approver = await findAuthorizedApprover(tx, approval.approverId, audit.companyId)
+      if (approver.id !== request.user?.id) throw new AuditPlanError(403, 'Only the designated approver can decide this request')
+      if (parsed.data.decision === 'APPROVED') warnings = await assertPlanReady(tx, audit, existing)
+      const now = new Date()
+      await tx.auditPlanApproval.update({
+        where: { id: approval.id },
+        data: {
+          status: parsed.data.decision,
+          decidedById: request.user?.id ?? null,
+          decidedAt: now,
+          resolutionComment: parsed.data.resolutionComment ?? null,
+        },
+      })
+      const nextStatus = parsed.data.decision === 'APPROVED' ? 'APPROVED' : 'DRAFT'
+      const updated = await tx.auditPlan.update({
+        where: { id: existing.id },
+        data: parsed.data.decision === 'APPROVED'
+          ? { status: nextStatus, approvedById: request.user?.id ?? null, approvedAt: now }
+          : { status: nextStatus },
+        include: planInclude,
+      })
+      await writeAuditEvent(tx, {
+        auditId: audit.id,
+        eventType: AuditEventType.AUDIT_PLAN_STATUS_CHANGED,
+        summary: parsed.data.decision === 'APPROVED' ? 'Plan de auditoría aprobado' : 'Plan de auditoría devuelto para ajustes',
+        actor: request.user,
+        changes: [{ field: 'status', previousValue: existing.status, newValue: nextStatus }],
+        metadata: { planId: existing.id, approvalId: approval.id, action: parsed.data.decision === 'APPROVED' ? 'APPROVAL_APPROVED' : 'APPROVAL_RETURNED', approverId: approval.approverId, resolutionComment: parsed.data.resolutionComment ?? null, decidedAt: now.toISOString() },
+      })
+      await createNotificationIfAbsent(tx, {
+        userId: approval.requestedById,
+        title: parsed.data.decision === 'APPROVED' ? 'Plan de auditoría aprobado' : 'Plan de auditoría devuelto para ajustes',
+        body: parsed.data.decision === 'APPROVED'
+          ? 'El plan de auditoría fue aprobado y ya puedes continuar con el Checklist.'
+          : `El plan de auditoría fue devuelto para ajustes.${parsed.data.resolutionComment ? ` Motivo: ${parsed.data.resolutionComment}` : ''}`,
+        link: auditPlanApprovalLink(audit.id, approval.id),
+      }, { companyId: audit.companyId })
+      return updated
+    })
+    response.json({ plan: planView(plan), ...(warnings.length > 0 ? { warnings } : {}) })
   }))
 
   app.post('/api/audits/:auditId/plan/status', authMiddleware, adminMiddleware, route(async (request, response) => {
@@ -485,20 +692,21 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       response.status(400).json({ error: 'Invalid audit plan status data', details: parsed.error.issues })
       return
     }
-    let warnings: string[] = []
     const plan = await runInTransaction(db, async (tx) => {
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
       await lockAuditForUpdate(tx, audit.id)
       const existing = await findPlan(tx, audit)
-      const allowed: Record<string, string[]> = { DRAFT: ['READY', 'CANCELLED'], READY: ['APPROVED', 'CANCELLED'], APPROVED: [], CANCELLED: [] }
-      if (!allowed[existing.status].includes(parsed.data.status)) throw new AuditPlanError(409, 'Invalid audit plan status transition')
-      if (parsed.data.status === 'READY' || parsed.data.status === 'APPROVED') warnings = await assertPlanReady(tx, audit, existing)
+      if (parsed.data.status !== 'CANCELLED') throw new AuditPlanError(409, 'Use the audit plan approval endpoints for approval transitions')
+      if (existing.status !== 'DRAFT' && existing.status !== 'READY') throw new AuditPlanError(409, 'Invalid audit plan status transition')
+      await lockPlanForUpdate(tx, existing.id)
+      const locked = await findPlan(tx, audit)
+      if (locked.status !== 'DRAFT' && locked.status !== 'READY') throw new AuditPlanError(409, 'Invalid audit plan status transition')
+      const closedApproval = await closePendingApproval(tx, locked.id, request.user, 'Solicitud cerrada porque el plan fue cancelado.')
       const updated = await tx.auditPlan.update({
-        where: { id: existing.id },
+        where: { id: locked.id },
         data: {
           status: parsed.data.status,
-          ...(parsed.data.status === 'APPROVED' ? { approvedById: request.user?.id ?? null, approvedAt: new Date() } : {}),
         },
         include: planInclude,
       })
@@ -507,12 +715,12 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
         eventType: AuditEventType.AUDIT_PLAN_STATUS_CHANGED,
         summary: `Estado del plan cambiado a ${parsed.data.status}`,
         actor: request.user,
-        changes: [{ field: 'status', previousValue: existing.status, newValue: parsed.data.status }],
-        metadata: { planId: existing.id },
+        changes: [{ field: 'status', previousValue: locked.status, newValue: parsed.data.status }],
+        metadata: { planId: locked.id, action: 'PLAN_CANCELLED', closedApprovalId: closedApproval?.id ?? null },
       })
       return updated
     })
-    response.json({ plan: planView(plan), ...(warnings.length > 0 ? { warnings } : {}) })
+    response.json({ plan: planView(plan) })
   }))
 
   app.post('/api/audits/:auditId/plan/activities', authMiddleware, adminMiddleware, route(async (request, response) => {
@@ -524,9 +732,8 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
     const plan = await runInTransaction(db, async (tx) => {
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
-      const existingPlan = await findPlan(tx, audit)
+      const existingPlan = await lockAndRefreshPlan(tx, audit)
       assertPlanIsDraft(existingPlan)
-      await lockPlanForUpdate(tx, existingPlan.id)
       await assertResponsible(tx, parsed.data.responsibleId, audit.companyId)
       await assertActivityProcess(tx, audit, parsed.data.processId)
       await assertNoActivityOverlap(tx, existingPlan.id, parsed.data.scheduledStart, parsed.data.scheduledEnd)
@@ -556,9 +763,8 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
     const plan = await runInTransaction(db, async (tx) => {
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
-      const existingPlan = await findPlan(tx, audit)
+      const existingPlan = await lockAndRefreshPlan(tx, audit)
       assertPlanIsDraft(existingPlan)
-      await lockPlanForUpdate(tx, existingPlan.id)
       const activityId = idReference.safeParse(String(request.params.activityId))
       if (!activityId.success) throw new AuditPlanError(400, 'Invalid activity id')
       const existing = await tx.auditPlanActivity.findUnique({ where: { id: activityId.data } })
@@ -597,9 +803,8 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
     const plan = await runInTransaction(db, async (tx) => {
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
-      const existingPlan = await findPlan(tx, audit)
+      const existingPlan = await lockAndRefreshPlan(tx, audit)
       assertPlanIsDraft(existingPlan)
-      await lockPlanForUpdate(tx, existingPlan.id)
       const activity = await findActivityForPlan(tx, existingPlan, String(request.params.activityId))
       await findActiveAuditTeamMembers(tx, audit, parsed.data.auditTeamMemberIds)
 
@@ -655,9 +860,8 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
     await runInTransaction(db, async (tx) => {
       const audit = await findAudit(tx, request, String(request.params.auditId))
       assertAuditIsEditable(audit)
-      const existingPlan = await findPlan(tx, audit)
+      const existingPlan = await lockAndRefreshPlan(tx, audit)
       assertPlanIsDraft(existingPlan)
-      await lockPlanForUpdate(tx, existingPlan.id)
       const activityId = idReference.safeParse(String(request.params.activityId))
       if (!activityId.success) throw new AuditPlanError(400, 'Invalid activity id')
       const activity = await tx.auditPlanActivity.findUnique({ where: { id: activityId.data } })

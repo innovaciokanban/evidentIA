@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { strategyTasksCreateSchema } from './validation.js'
+import { auditCreateSchema, auditUpdateSchema, strategyTasksCreateSchema } from './validation.js'
 
 /**
  * Valores reales de la base: la estrategia de un cruce, una tarea ya creada y los dos formatos
@@ -49,5 +49,34 @@ describe('lo que puede enviar el modal de crear tareas', () => {
     expect(issuesOf(payloadOf([{ ...existingTask, title: 'ab' }]))).not.toBeNull()
     expect(issuesOf(payloadOf([{ ...existingTask, title: 'x'.repeat(121) }]))).not.toBeNull()
     expect(issuesOf({ strategyId, tasks: [] })).not.toBeNull()
+  })
+})
+
+describe('periodo planificado de auditorías', () => {
+  const audit = {
+    title: 'Auditoría interna',
+    auditType: 'Interna',
+    scope: 'Alcance de prueba',
+    criteria: 'Criterios de prueba',
+    plannedDate: '2026-03-01',
+    plannedEndDate: '2026-03-03',
+    leadAuditorId: cuidResponsible,
+    responsibleId: uuidResponsible,
+  }
+
+  it('requiere inicio y finalización en el alta', () => {
+    expect(auditCreateSchema.safeParse(audit).success).toBe(true)
+    expect(auditCreateSchema.safeParse({ ...audit, plannedEndDate: undefined }).success).toBe(false)
+    expect(auditCreateSchema.safeParse({ ...audit, plannedDate: undefined }).success).toBe(false)
+  })
+
+  it('rechaza una finalización anterior al inicio', () => {
+    expect(auditCreateSchema.safeParse({ ...audit, plannedEndDate: '2026-02-28' }).success).toBe(false)
+  })
+
+  it('permite ediciones sin fechas y valida el periodo cuando se envía completo', () => {
+    expect(auditUpdateSchema.safeParse({ title: 'Nuevo título' }).success).toBe(true)
+    expect(auditUpdateSchema.safeParse({ plannedDate: audit.plannedDate, plannedEndDate: audit.plannedEndDate }).success).toBe(true)
+    expect(auditUpdateSchema.safeParse({ plannedDate: audit.plannedDate }).success).toBe(false)
   })
 })

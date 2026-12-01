@@ -18,6 +18,8 @@ const payload = {
   auditType: 'Interna' as const,
   scope: 'Procesos comerciales de la empresa.',
   criteria: 'Manual de calidad v2 y normativa aplicable.',
+  plannedDate: '2026-03-01T00:00:00.000Z',
+  plannedEndDate: '2026-03-03T00:00:00.000Z',
   leadAuditorId: admin.id,
   responsibleId: admin.id,
 }
@@ -125,7 +127,7 @@ function makeAuditDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId, op
       findUnique: vi.fn(async () => ({ ...process, company: { id: process.companyId } })),
     },
     audit: {
-      findMany: vi.fn(async ({ where }: { where?: AuditWhere } = {}) => storedAudits.filter((audit) => auditMatches(audit, where)).map(auditView)),
+       findMany: vi.fn(async ({ where }: { where?: AuditWhere } = {}) => storedAudits.filter((audit) => auditMatches(audit, where)).map((audit) => auditView(audit))),
       findUnique: vi.fn(async ({ where, include }: { where: { id: string }; include?: { evidenceFiles?: unknown } }) => {
         const found = storedAudits.find((audit) => audit.id === where.id)
         return found ? auditView(found, Boolean(include?.evidenceFiles)) : null
@@ -349,7 +351,7 @@ type AuditWhere = {
   process?: { companyId?: string }
   OR?: Array<{ code?: { contains?: string }; title?: { contains?: string } }>
 }
-type FindingWhere = { id?: string; auditId?: string; status?: string }
+ type FindingWhere = { id?: string; auditId?: string; status?: string | { not?: string } }
 type EvidenceWhere = { id?: string; auditId?: string; findingId?: string | null }
 type EventWhere = { auditId?: string; eventType?: string }
 
@@ -492,7 +494,7 @@ describe('process audit API', () => {
     const resolved = await agent.post(`${findingPath}/${findingId}/status`).send({ status: 'RESOLVED', resolution: 'Capacitación programada y registrada.' })
     expect(resolved.status).toBe(409)
     expect(resolved.body.error).toContain('corrective action')
-    storedFindings[0].actions[0].status = 'COMPLETED'
+     ;(storedFindings[0].actions as Array<Record<string, unknown>>)[0].status = 'COMPLETED'
     const resolvedAfterAction = await agent.post(`${findingPath}/${findingId}/status`).send({ status: 'RESOLVED', resolution: 'Capacitación programada y registrada.' })
     expect(resolvedAfterAction.status).toBe(200)
     expect(resolvedAfterAction.body.finding).toMatchObject({ status: 'RESOLVED', resolution: 'Capacitación programada y registrada.' })
@@ -506,11 +508,11 @@ describe('process audit API', () => {
     expect(withEfficacy.status).toBe(200)
     expect(withEfficacy.body.finding.efficacyVerification).toContain('capacitación')
 
-    storedFindings[0].actions[0].status = 'OPEN'
+     ;(storedFindings[0].actions as Array<Record<string, unknown>>)[0].status = 'OPEN'
     const verifiedWithPendingAction = await agent.post(`${findingPath}/${findingId}/status`).send({ status: 'VERIFIED' })
     expect(verifiedWithPendingAction.status).toBe(409)
     expect(verifiedWithPendingAction.body.error).toContain('verified')
-    storedFindings[0].actions[0].status = 'COMPLETED'
+     ;(storedFindings[0].actions as Array<Record<string, unknown>>)[0].status = 'COMPLETED'
 
     const verified = await agent.post(`${findingPath}/${findingId}/status`).send({ status: 'VERIFIED' })
     expect(verified.status).toBe(200)

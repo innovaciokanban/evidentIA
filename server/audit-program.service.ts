@@ -21,6 +21,7 @@ type AuditProgramAudit = {
   title: string
   status: AuditStatus
   plannedDate: Date | null
+  plannedEndDate: Date | null
   startDate: Date | null
   endDate: Date | null
 }
@@ -86,7 +87,7 @@ type AuditProgramServiceArgs = {
 const auditProgramInclude = {
   responsible: { select: { id: true, name: true, isActive: true } },
   audits: {
-    select: { id: true, code: true, title: true, status: true, plannedDate: true, startDate: true, endDate: true },
+    select: { id: true, code: true, title: true, status: true, plannedDate: true, plannedEndDate: true, startDate: true, endDate: true },
     orderBy: [{ plannedDate: 'asc' }, { code: 'asc' }],
   },
 }

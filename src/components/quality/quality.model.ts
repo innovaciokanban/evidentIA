@@ -198,6 +198,7 @@ export type AuditDraft = {
   objectives: string
   criteria: string
   plannedDate: string
+  plannedEndDate: string
   leadAuditorId: string
   responsibleId: string
   processIds: string[]
@@ -205,7 +206,7 @@ export type AuditDraft = {
 }
 
 export const emptyAuditDraft: AuditDraft = {
-  title: '', auditType: '', scope: '', objectives: '', criteria: '', plannedDate: '', leadAuditorId: '', responsibleId: '', processIds: [], procedureIds: [],
+  title: '', auditType: '', scope: '', objectives: '', criteria: '', plannedDate: '', plannedEndDate: '', leadAuditorId: '', responsibleId: '', processIds: [], procedureIds: [],
 }
 
 export const draftFromAudit = (audit: Audit): AuditDraft => ({
@@ -215,11 +216,27 @@ export const draftFromAudit = (audit: Audit): AuditDraft => ({
   objectives: audit.objectives ?? '',
   criteria: audit.criteria,
   plannedDate: audit.plannedDate ? audit.plannedDate.slice(0, 10) : '',
+  plannedEndDate: audit.plannedEndDate ? audit.plannedEndDate.slice(0, 10) : '',
   leadAuditorId: audit.leadAuditor?.id ?? '',
   responsibleId: audit.responsible?.id ?? '',
   processIds: [audit.processId, ...(audit.relatedProcesses ?? []).map((process) => process.id).filter((id) => id !== audit.processId)],
   procedureIds: (audit.procedures ?? []).map((procedure) => procedure.id),
 })
+
+export const plannedAuditDurationDays = (startDate: string, endDate: string): number | null => {
+  if (!startDate || !endDate) return null
+  const start = Date.parse(`${startDate}T00:00:00Z`)
+  const end = Date.parse(`${endDate}T00:00:00Z`)
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return null
+  return Math.floor((end - start) / 86_400_000) + 1
+}
+
+export const formatAuditPlannedPeriod = (startDate: string | null, endDate: string | null, formatDate: (value: string) => string): string => {
+  if (!startDate && !endDate) return 'Sin periodo planificado'
+  if (!endDate) return `${formatDate(startDate!)} · finalización pendiente`
+  if (!startDate) return `Inicio pendiente · ${formatDate(endDate)}`
+  return `${formatDate(startDate)} – ${formatDate(endDate)}`
+}
 
 export type FindingDraft = {
   title: string
@@ -272,9 +289,6 @@ export type ActionDraft = {
 export const emptyActionDraft: ActionDraft = {
   title: '', description: '', responsibleId: '', priority: 'MEDIUM', required: true, dueDate: '',
 }
-
-export type ChecklistDraft = { name: string }
-export const emptyChecklistDraft: ChecklistDraft = { name: '' }
 
 export type ChecklistItemOrigin = 'MANUAL' | 'CHECKY'
 export type AuditChecklistItemContext = {

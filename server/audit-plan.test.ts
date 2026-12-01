@@ -10,24 +10,31 @@ const auditId = 'cmaudit000000000000000001'
 const otherAuditId = 'cmaudit000000000000000002'
 const processId = 'cmprocess00000000000000001'
 const admin = { id: 'cmadmin000000000000000001', email: 'admin@plan.test', name: 'Plan Admin', role: 'COMPANY_ADMIN' as Role, companyId, isActive: true }
+const approver = { id: 'cmadmin000000000000000002', email: 'approver@plan.test', name: 'Plan Approver', role: 'COMPANY_ADMIN' as Role, companyId, isActive: true }
+const superuser = { id: 'cmsuper000000000000000001', email: 'super@plan.test', name: 'Plan Superuser', role: 'SUPERUSER' as Role, companyId: null, isActive: true }
+const inactiveApprover = { id: 'cminactive000000000000001', email: 'inactive@plan.test', name: 'Inactive Approver', role: 'COMPANY_ADMIN' as Role, companyId, isActive: false }
 const reader = { id: 'cmreader00000000000000001', email: 'reader@plan.test', name: 'Plan Reader', role: 'COMPANY_USER' as Role, companyId, isActive: true }
 const foreignAdmin = { id: 'cmforeign00000000000000001', email: 'foreign@plan.test', name: 'Foreign Admin', role: 'COMPANY_ADMIN' as Role, companyId: otherCompanyId, isActive: true }
 
 type PlanRow = Record<string, unknown> & { id: string }
+type ApprovalRow = PlanRow & { auditPlanId: string; status: string; approverId: string; requestedById: string }
+type NotificationRow = { id: string; userId: string; title: string; body: string; link: string }
 type TeamMemberQuery = { id?: { in?: string[] }; auditId?: string; companyId?: string; isActive?: boolean }
 type PlanState = {
   plan: PlanRow | null
   activities: PlanRow[]
   activityAuditors: PlanRow[]
+  approvals: ApprovalRow[]
+  notifications: NotificationRow[]
   team: PlanRow[]
   events: PlanRow[]
   sequence: number
 }
 
-const newState = (): PlanState => ({ plan: null, activities: [], activityAuditors: [], team: [], events: [], sequence: 0 })
+const newState = (): PlanState => ({ plan: null, activities: [], activityAuditors: [], approvals: [], notifications: [], team: [], events: [], sequence: 0 })
 
-function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin, state = newState()) {
-  const users = [admin, reader, foreignAdmin]
+function makeDb(currentUser: typeof admin | typeof approver | typeof superuser | typeof inactiveApprover | typeof reader | typeof foreignAdmin, state = newState()) {
+  const users = [admin, approver, superuser, inactiveApprover, reader, foreignAdmin]
   const passwordHash = bcrypt.hashSync('Password123!', 4)
   let sessionActive = false
   const process = { id: processId, companyId, name: 'Proceso comercial', code: 'PROC-01' }
@@ -43,17 +50,23 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     },
   })
   const activityView = (activity: PlanRow) => ({
-    ...activity,
-    responsible: activity.responsibleId ? actor(activity.responsibleId) : null,
+      ...activity,
+    responsible: activity.responsibleId ? actor(String(activity.responsibleId)) : null,
     process: activity.processId ? process : null,
     auditorAssignments: state.activityAuditors
       .filter((assignment) => assignment.activityId === activity.id && assignment.isActive)
-      .map((assignment) => ({ ...assignment, auditTeamMember: teamMemberView(state.team.find((member) => member.id === assignment.auditTeamMemberId) ?? {}) })),
+      .map((assignment) => ({ ...assignment, auditTeamMember: teamMemberView(state.team.find((member) => member.id === assignment.auditTeamMemberId) ?? {} as PlanRow) })),
   })
   const planView = () => state.plan ? {
     ...state.plan,
     preparedBy: state.plan.preparedById ? actor(state.plan.preparedById) : null,
     approvedBy: state.plan.approvedById ? actor(state.plan.approvedById) : null,
+    approvalRequests: state.approvals.map((approval) => ({
+      ...approval,
+      requestedBy: actor(approval.requestedById),
+      approver: actor(approval.approverId),
+      decidedBy: approval.decidedById ? actor(String(approval.decidedById)) : null,
+    })),
     activities: state.activities.map(activityView),
   } : null
   const overlaps = (activity: PlanRow, where: Record<string, unknown>) => {
@@ -73,6 +86,12 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
         const user = where.email ? users.find((item) => item.email === where.email) : users.find((item) => item.id === where.id)
         return user ? { ...user, passwordHash } : null
       }),
+      findMany: vi.fn(async ({ where }: { where?: { isActive?: boolean; OR?: Array<{ role?: string; companyId?: string }> } } = {}) => users.filter((user) => {
+        const filters = where ?? {}
+        if (filters.isActive && !user.isActive) return false
+        if (!filters.OR) return true
+        return filters.OR.some((candidate) => (!candidate.role || user.role === candidate.role) && (!candidate.companyId || user.companyId === candidate.companyId))
+      })),
     },
     session: {
       create: vi.fn(async () => { sessionActive = true; return { id: 'session-plan', expiresAt: new Date(Date.now() + 86400000) } }),
@@ -94,6 +113,25 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
         if (!state.plan) throw new Error('Plan missing')
         Object.assign(state.plan, data, { updatedAt: new Date() })
         return planView()
+      }),
+    },
+    auditPlanApproval: {
+      findFirst: vi.fn(async ({ where }: { where?: { auditPlanId?: string; status?: string } } = {}) => state.approvals.find((approval) => (!where?.auditPlanId || approval.auditPlanId === where.auditPlanId) && (!where?.status || approval.status === where.status)) ?? null),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const approval = state.approvals.find((item) => item.id === where.id)
+        return approval ? { ...approval, auditPlan: { auditId } } : null
+      }),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        state.sequence += 1
+        const approval = { id: `cmapproval000000000000000${state.sequence}`, createdAt: new Date(), updatedAt: new Date(), status: 'PENDING', ...data } as unknown as ApprovalRow
+        state.approvals.push(approval)
+        return approval
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const approval = state.approvals.find((item) => item.id === where.id)
+        if (!approval) throw new Error('Approval missing')
+        Object.assign(approval, data, { updatedAt: new Date() })
+        return approval
       }),
     },
     auditPlanActivity: {
@@ -146,6 +184,14 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
         const event = { id: `cmevent${state.events.length + 1}`, occurredAt: new Date(), ...data }
         state.events.push(event)
         return event
+      }),
+    },
+    notification: {
+      findFirst: vi.fn(async ({ where }: { where: { userId: string; link: string } }) => state.notifications.find((notification) => notification.userId === where.userId && notification.link === where.link) ?? null),
+      create: vi.fn(async ({ data }: { data: NotificationRow }) => {
+         const notification = { ...data, id: `cmnotification${state.notifications.length + 1}` }
+        state.notifications.push(notification)
+        return notification
       }),
     },
     process: {
@@ -212,8 +258,22 @@ describe('audit plan and agenda service', () => {
     expect(assigned.body.plan.activities[0].responsible.id).toBe(admin.id)
     expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'READY' })).status).toBe(409)
     state.team[0].independenceStatus = 'CLEAR'
-    expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'READY' })).status).toBe(200)
-    expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'APPROVED' })).body.plan.status).toBe('APPROVED')
+    expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'READY' })).status).toBe(409)
+    const requested = await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id, requestComment: 'Revisar agenda e independencia.' })
+    expect(requested.status).toBe(201)
+    expect(requested.body.plan.status).toBe('READY')
+    expect(requested.body.plan.approvalRequests[0]).toMatchObject({ status: 'PENDING', approver: { id: approver.id }, requestComment: 'Revisar agenda e independencia.' })
+    expect(state.notifications).toHaveLength(1)
+    expect(state.notifications[0]).toMatchObject({ userId: approver.id, link: `audit-plans/${auditId}/plan/approval/${state.approvals[0].id}` })
+    expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'APPROVED' })).status).toBe(409)
+    const approverAgent = await loggedIn(makeDb(approver, state).db, approver.email)
+    const decided = await approverAgent.post(`/api/audit-plan-approvals/${state.approvals[0].id}/decision`).send({ decision: 'APPROVED' })
+    expect(decided.status).toBe(200)
+    expect(decided.body.plan.status).toBe('APPROVED')
+    expect(state.approvals[0].status).toBe('APPROVED')
+    expect(state.notifications).toHaveLength(2)
+    expect(state.notifications[1]).toMatchObject({ userId: admin.id, link: `audit-plans/${auditId}/plan/approval/${state.approvals[0].id}` })
+    expect((await approverAgent.post(`/api/audit-plan-approvals/${state.approvals[0].id}/decision`).send({ decision: 'APPROVED' })).status).toBe(409)
     expect(state.events.map((event) => event.eventType)).toContain('AUDIT_PLAN_STATUS_CHANGED')
   })
 
@@ -229,6 +289,76 @@ describe('audit plan and agenda service', () => {
     expect((await readerAgent.put(`/api/audits/${auditId}/plan/activities/${initial.state.activities[0].id}/auditors`).send({ auditTeamMemberIds: [] })).status).toBe(403)
     const foreignAgent = await loggedIn(makeDb(foreignAdmin).db, foreignAdmin.email)
     expect((await foreignAgent.get(`/api/audits/${auditId}/plan`)).status).toBe(404)
+  })
+
+  it('lists only active authorized approvers and excludes the requesting actor', async () => {
+    const { db } = makeDb(admin)
+    const agent = await loggedIn(db, admin.email)
+    const response = await agent.get(`/api/audits/${auditId}/plan/approval-candidates`)
+    expect(response.status).toBe(200)
+    expect(response.body.candidates.map((candidate: { id: string }) => candidate.id)).toEqual(expect.arrayContaining([approver.id, superuser.id]))
+    expect(response.body.candidates.map((candidate: { id: string }) => candidate.id)).not.toEqual(expect.arrayContaining([admin.id, inactiveApprover.id, reader.id, foreignAdmin.id]))
+  })
+
+  it('returns a pending request, blocks edits, enforces the designated approver, and permits a new cycle', async () => {
+    const { db, state } = makeDb(admin)
+    const agent = await loggedIn(db, admin.email)
+    state.team.push(teamMember(teamLeadId, { role: 'LEAD' }))
+    await agent.post(`/api/audits/${auditId}/plan`).send({ methodology: 'Document review.' })
+    await agent.post(`/api/audits/${auditId}/plan/activities`).send(activityPayload)
+    await agent.put(`/api/audits/${auditId}/plan/activities/${state.activities[0].id}/auditors`).send({ auditTeamMemberIds: [teamLeadId] })
+
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: admin.id })).status).toBe(409)
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: foreignAdmin.id })).status).toBe(404)
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: inactiveApprover.id })).status).toBe(404)
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: reader.id })).status).toBe(404)
+    const requested = await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })
+    const approvalId = state.approvals[0].id
+    expect(requested.status).toBe(201)
+    expect((await agent.patch(`/api/audits/${auditId}/plan`).send({ notes: 'No se puede editar.' })).status).toBe(409)
+
+    expect((await agent.post(`/api/audit-plan-approvals/${approvalId}/decision`).send({ decision: 'APPROVED' })).status).toBe(403)
+    const approverAgent = await loggedIn(makeDb(approver, state).db, approver.email)
+    expect((await approverAgent.post(`/api/audit-plan-approvals/${approvalId}/decision`).send({ decision: 'RETURNED' })).status).toBe(400)
+    const returned = await approverAgent.post(`/api/audit-plan-approvals/${approvalId}/decision`).send({ decision: 'RETURNED', resolutionComment: 'Ajustar el alcance de la entrevista.' })
+    expect(returned.status).toBe(200)
+    expect(returned.body.plan.status).toBe('DRAFT')
+    expect(state.approvals[0]).toMatchObject({ status: 'RETURNED', resolutionComment: 'Ajustar el alcance de la entrevista.', decidedById: approver.id })
+
+    expect((await agent.patch(`/api/audits/${auditId}/plan`).send({ notes: 'Alcance ajustado.' })).status).toBe(200)
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })).status).toBe(201)
+    expect((await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })).status).toBe(409)
+    expect(state.approvals).toHaveLength(2)
+  })
+
+  it('assigns an approval cycle to a historical READY plan without changing its status', async () => {
+    const { db, state } = makeDb(admin)
+    const agent = await loggedIn(db, admin.email)
+    state.team.push(teamMember(teamLeadId, { role: 'LEAD' }))
+    await agent.post(`/api/audits/${auditId}/plan`).send({ methodology: 'Document review.' })
+    await agent.post(`/api/audits/${auditId}/plan/activities`).send(activityPayload)
+    await agent.put(`/api/audits/${auditId}/plan/activities/${state.activities[0].id}/auditors`).send({ auditTeamMemberIds: [teamLeadId] })
+    state.plan!.status = 'READY'
+
+    const response = await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })
+    expect(response.status).toBe(201)
+    expect(response.body.plan.status).toBe('READY')
+    expect(state.approvals[0].status).toBe('PENDING')
+  })
+
+  it('closes a pending approval when the plan is cancelled', async () => {
+    const { db, state } = makeDb(admin)
+    const agent = await loggedIn(db, admin.email)
+    state.team.push(teamMember(teamLeadId, { role: 'LEAD' }))
+    await agent.post(`/api/audits/${auditId}/plan`).send({ methodology: 'Document review.' })
+    await agent.post(`/api/audits/${auditId}/plan/activities`).send(activityPayload)
+    await agent.put(`/api/audits/${auditId}/plan/activities/${state.activities[0].id}/auditors`).send({ auditTeamMemberIds: [teamLeadId] })
+    await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })
+
+    const cancelled = await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'CANCELLED' })
+    expect(cancelled.status).toBe(200)
+    expect(cancelled.body.plan.status).toBe('CANCELLED')
+    expect(state.approvals[0]).toMatchObject({ status: 'CANCELLED', decidedById: admin.id, resolutionComment: 'Solicitud cerrada porque el plan fue cancelado.' })
   })
 
   it('assigns multiple internal or external team members without changing the operational responsible user', async () => {
@@ -323,10 +453,11 @@ describe('audit plan and agenda service', () => {
     const path = `/api/audits/${auditId}/plan/activities/${state.activities[0].id}/auditors`
     await agent.put(path).send({ auditTeamMemberIds: [teamLeadId] })
 
-    const ready = await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'READY' })
-    expect(ready.status).toBe(200)
+    const ready = await agent.post(`/api/audits/${auditId}/plan/approval-requests`).send({ approverId: approver.id })
+    expect(ready.status).toBe(201)
     expect(ready.body.warnings[0]).toContain('Mitigado')
     state.team[0].independenceStatus = 'CONFLICT'
-    expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'APPROVED' })).status).toBe(409)
+    const approverAgent = await loggedIn(makeDb(approver, state).db, approver.email)
+    expect((await approverAgent.post(`/api/audit-plan-approvals/${state.approvals[0].id}/decision`).send({ decision: 'APPROVED' })).status).toBe(409)
   })
 })

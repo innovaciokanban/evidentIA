@@ -20,7 +20,7 @@ const action = {
 describe('CorrectiveActionManagementPanel', () => {
   it('renders planning, progress, requirements and evidence sections', () => {
     expect(actionCanComplete(action)).toBe(true)
-    const markup = renderToStaticMarkup(<CorrectiveActionManagementPanel auditId="audit-1" finding={finding} actions={[action]} users={[{ id: 'user-1', name: 'Auditor', email: 'auditor@example.com', companyId: 'company-1', role: 'COMPANY_ADMIN', isActive: true }]} canWrite onChanged={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
+     const markup = renderToStaticMarkup(<CorrectiveActionManagementPanel auditId="audit-1" finding={finding} actions={[action]} users={[{ id: 'user-1', name: 'Auditor', companyId: 'company-1', isActive: true }]} canWrite onChanged={vi.fn()} onError={vi.fn()} onNotice={vi.fn()} />)
     expect(markup).toContain('Gestión integral de acciones')
     expect(markup).toContain('Actualizar procedimiento')
     expect(markup).toContain('100%')

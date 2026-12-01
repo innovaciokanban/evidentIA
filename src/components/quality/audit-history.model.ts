@@ -87,7 +87,6 @@ const fieldLabels: Record<string, string> = {
   consequencesTreatment: 'Tratamiento de consecuencias',
   plannedDate: 'Fecha prevista',
   executedAt: 'Fecha real de ejecución',
-  observations: 'Observaciones',
   methodology: 'Metodología',
   problemDescription: 'Descripción del problema',
   responsibleId: 'Responsable',

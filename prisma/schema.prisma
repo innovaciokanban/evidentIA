@@ -394,6 +394,9 @@ model User {
   auditPlanActivityAuditorRemovals               AuditPlanActivityAuditor[]            @relation("AuditPlanActivityAuditorRemovers")
   auditPlansPrepared                             AuditPlan[]                           @relation("AuditPlanPreparers")
   auditPlansApproved                             AuditPlan[]                           @relation("AuditPlanApprovers")
+  auditPlanApprovalRequests                      AuditPlanApproval[]                   @relation("AuditPlanApprovalRequesters")
+  auditPlanApprovalAssignments                   AuditPlanApproval[]                   @relation("AuditPlanApprovalApprovers")
+  auditPlanApprovalDecisions                    AuditPlanApproval[]                   @relation("AuditPlanApprovalDeciders")
   auditPlanActivityResponsibilities              AuditPlanActivity[]                   @relation("AuditPlanActivityResponsibles")
   auditPlanActivityStarts                        AuditPlanActivity[]                   @relation("AuditPlanActivityStarters")
   auditPlanActivityCompletions                   AuditPlanActivity[]                   @relation("AuditPlanActivityCompleters")
@@ -1813,6 +1816,7 @@ model Audit {
   criteria                   String
   status                     AuditStatus                @default(PLANNED)
   plannedDate                DateTime?
+  plannedEndDate             DateTime?
   startDate                  DateTime?
   endDate                    DateTime?
   summary                    String?
@@ -1972,6 +1976,7 @@ model AuditPlan {
   audit          Audit               @relation(fields: [auditId], references: [id], onDelete: Cascade)
   preparedBy     User?               @relation("AuditPlanPreparers", fields: [preparedById], references: [id], onDelete: SetNull)
   approvedBy     User?               @relation("AuditPlanApprovers", fields: [approvedById], references: [id], onDelete: SetNull)
+  approvalRequests AuditPlanApproval[]
   activities     AuditPlanActivity[]
   createdAt      DateTime            @default(now())
   updatedAt      DateTime            @updatedAt
@@ -1979,6 +1984,40 @@ model AuditPlan {
   @@index([status])
   @@index([preparedById])
   @@index([approvedById])
+}
+
+enum AuditPlanApprovalStatus {
+  PENDING
+  APPROVED
+  RETURNED
+  CANCELLED
+}
+
+// La migracion mantiene un indice unico parcial sobre auditPlanId para impedir dos ciclos PENDING;
+// Prisma no representa indices parciales en el schema.
+model AuditPlanApproval {
+  id                 String                   @id @default(cuid())
+  auditPlanId        String
+  requestedById      String
+  approverId         String
+  status             AuditPlanApprovalStatus  @default(PENDING)
+  requestedAt        DateTime                 @default(now())
+  requestComment     String?
+  decidedById        String?
+  decidedAt          DateTime?
+  resolutionComment  String?
+  createdAt          DateTime                 @default(now())
+  updatedAt          DateTime                 @updatedAt
+  auditPlan          AuditPlan                @relation(fields: [auditPlanId], references: [id], onDelete: Cascade)
+  requestedBy        User                     @relation("AuditPlanApprovalRequesters", fields: [requestedById], references: [id], onDelete: Restrict)
+  approver           User                     @relation("AuditPlanApprovalApprovers", fields: [approverId], references: [id], onDelete: Restrict)
+  decidedBy          User?                    @relation("AuditPlanApprovalDeciders", fields: [decidedById], references: [id], onDelete: SetNull)
+
+  @@index([auditPlanId, createdAt])
+  @@index([requestedById])
+  @@index([approverId, status])
+  @@index([decidedById])
+  @@index([status])
 }
 
 model AuditPlanActivityAuditor {

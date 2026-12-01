@@ -93,7 +93,7 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin 
       }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         state.sequence += 1
-        const member = { id: `cmteam000000000000000${state.sequence}`, createdAt: new Date(), updatedAt: new Date(), isActive: true, independenceStatus: 'PENDING', ...data } as MemberState
+         const member = { id: `cmteam000000000000000${state.sequence}`, createdAt: new Date(), updatedAt: new Date(), isActive: true, independenceStatus: 'PENDING', ...data } as unknown as MemberState
         if (state.members.some((item) => item.auditId === member.auditId && item.auditorId === member.auditorId && item.isActive)) throw Object.assign(new Error('duplicate'), { code: 'P2002' })
         if (member.role === 'LEAD' && state.members.some((item) => item.auditId === member.auditId && item.role === 'LEAD' && item.isActive)) throw Object.assign(new Error('leader'), { code: 'P2002' })
         state.members.push(member)
@@ -163,20 +163,29 @@ describe('audit team and independence service', () => {
     expect((await agent.get(`/api/audits/${auditId}/team`)).body.history).toHaveLength(2)
   })
 
-  it('requires independence justification and records evaluator and status transitions distinctly', async () => {
+  it('saves independence statuses without a declaration and records transitions distinctly', async () => {
     const { db, state } = makeDb(admin)
     const agent = await loggedIn(db, admin.email)
     const assigned = await agent.post(`/api/audits/${auditId}/team`).send({ auditorId: state.auditors[0].id })
     const memberId = assigned.body.member.id as string
+    expect((await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'PENDING' })).status).toBe(200)
     expect((await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'CONFLICT' })).status).toBe(400)
-    expect((await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'MITIGATED', declaration: 'Reviewed relationships', conflictDescription: 'Prior consulting relationship' })).status).toBe(400)
+    expect((await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'MITIGATED', conflictDescription: 'Prior consulting relationship' })).status).toBe(400)
 
-    const conflict = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'CONFLICT', declaration: 'Reviewed relationships', conflictDescription: 'Prior consulting relationship' })
+    const conflict = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'CONFLICT', conflictDescription: 'Prior consulting relationship' })
     expect(conflict.status).toBe(200)
     expect(conflict.body.member).toMatchObject({ independenceStatus: 'CONFLICT', independenceEvaluatedBy: { id: admin.id } })
-    const mitigated = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'MITIGATED', mitigationMeasures: 'Independent reviewer assigned' })
+    const mitigated = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'MITIGATED', conflictDescription: 'Prior consulting relationship', mitigationMeasures: 'Independent reviewer assigned' })
     expect(mitigated.status).toBe(200)
     expect(mitigated.body.member.independenceStatus).toBe('MITIGATED')
+    const clear = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'CLEAR' })
+    expect(clear.status).toBe(200)
+    expect(clear.body.member.independenceDeclaration ?? null).toBeNull()
+    const historical = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'CLEAR', declaration: 'Historical declaration' })
+    expect(historical.status).toBe(200)
+    const preserved = await agent.patch(`/api/audits/${auditId}/team/${memberId}/independence`).send({ status: 'PENDING' })
+    expect(preserved.status).toBe(200)
+    expect(preserved.body.member.independenceDeclaration).toBe('Historical declaration')
     expect(state.events.map((event) => event.eventType)).toContain('INDEPENDENCE_EVALUATED')
   })
 

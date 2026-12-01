@@ -743,7 +743,6 @@ export type AuditRootCauseAnalysisStatus = 'DRAFT' | 'CONFIRMED'
 export type AuditRootCauseOrigin = 'MANUAL' | 'CHECKY'
 export type AuditRootCauseStatus = 'POTENTIAL' | 'CONFIRMED' | 'DISCARDED'
 export type AuditCheckySuggestionKind = 'ROOT_CAUSE' | 'ROOT_CAUSE_ANALYSIS' | 'CORRECTIVE_ACTION'
-export type CheckySuggestionStatus = 'PENDING' | 'ACCEPTED' | 'REJECTED'
 export type AuditEventType =
   | 'AUDIT_CREATED'
   | 'AUDIT_UPDATED'
@@ -1154,6 +1153,7 @@ export type Audit = {
   criteria: string
   status: AuditStatus
   plannedDate: string | null
+  plannedEndDate: string | null
   startDate: string | null
   endDate: string | null
   summary: string | null
@@ -1208,7 +1208,7 @@ export type AuditReportSnapshot = {
     objectives: string | null
     scope: string
     criteria: string
-    dates: { plannedDate: string | null; startDate: string | null }
+    dates: { plannedDate: string | null; plannedEndDate?: string | null; startDate: string | null }
     team: Array<{ id: string; auditorId: string; name: string; role: string; isActive: boolean; independenceStatus: string; independenceDeclaration: string | null; conflictDescription: string | null; mitigationMeasures: string | null }>
     processes: Array<{ id: string; code: string | null; name: string }>
     procedures: Array<{ id: string; code: string; name: string }>
@@ -1270,6 +1270,7 @@ export type AuditProgramAudit = {
   title: string
   status: AuditStatus
   plannedDate: string | null
+  plannedEndDate: string | null
   startDate: string | null
   endDate: string | null
 }
@@ -1384,6 +1385,7 @@ export type AuditTeamResponse = {
 }
 
 export type AuditPlanStatus = 'DRAFT' | 'READY' | 'APPROVED' | 'CANCELLED'
+export type AuditPlanApprovalStatus = 'PENDING' | 'APPROVED' | 'RETURNED' | 'CANCELLED'
 export type AuditPlanActivityType = 'OPENING_MEETING' | 'DOCUMENT_REVIEW' | 'INTERVIEW' | 'PROCESS_REVIEW' | 'CLOSING_MEETING' | 'OTHER'
 export type AuditPlanActivityStatus = 'PLANNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
 export type AuditPlanPerson = Pick<User, 'id' | 'name' | 'email' | 'isActive'>
@@ -1438,6 +1440,18 @@ export type AuditPlanActivity = {
   createdAt: string
   updatedAt: string
 }
+export type AuditPlanApprovalPerson = Pick<User, 'id' | 'name' | 'email' | 'role' | 'companyId' | 'isActive'>
+export type AuditPlanApproval = {
+  id: string
+  status: AuditPlanApprovalStatus
+  requestedAt: string
+  requestComment: string | null
+  decidedAt: string | null
+  resolutionComment: string | null
+  requestedBy: AuditPlanApprovalPerson
+  approver: AuditPlanApprovalPerson
+  decidedBy: AuditPlanApprovalPerson | null
+}
 export type AuditPlan = {
   id: string
   auditId: string
@@ -1449,6 +1463,7 @@ export type AuditPlan = {
   preparedBy: AuditPlanPerson | null
   approvedBy: AuditPlanPerson | null
   approvedAt: string | null
+  approvalRequests: AuditPlanApproval[]
   activities: AuditPlanActivity[]
   createdAt: string
   updatedAt: string

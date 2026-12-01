@@ -30,6 +30,8 @@ import {
   findingTransitions,
   findingTypeLabels,
   formatBytes,
+  formatAuditPlannedPeriod,
+  plannedAuditDurationDays,
   isAuditActionOverdue,
   isTerminalAudit,
   mergeAuditChecklistActivityItemIds,
@@ -50,6 +52,7 @@ const baseAudit = {
   objectives: null,
   criteria: 'Criterios',
   plannedDate: null,
+  plannedEndDate: null,
   startDate: null,
   endDate: null,
   summary: null,
@@ -69,6 +72,13 @@ const baseAudit = {
 } as unknown as Audit
 
 describe('quality.model', () => {
+  it('formats the planned audit period and calculates inclusive duration', () => {
+    const format = (value: string) => value.slice(0, 10)
+    expect(plannedAuditDurationDays('2026-03-01', '2026-03-03')).toBe(3)
+    expect(formatAuditPlannedPeriod('2026-03-01', '2026-03-03', format)).toBe('2026-03-01 – 2026-03-03')
+    expect(formatAuditPlannedPeriod('2026-03-01', null, format)).toBe('2026-03-01 · finalización pendiente')
+  })
+
   it('exposes audit status labels and legal transitions', () => {
     expect(auditStatusLabels.PLANNED).toBe('Planificada')
     expect(auditTransitions.PLANNED.map((item) => item.to)).toEqual(['IN_PROGRESS', 'CANCELLED'])

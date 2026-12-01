@@ -18,7 +18,7 @@ import {
   isTerminalAuditProgram,
   type AuditProgramDraft,
 } from './audit-program.model'
-import { auditExecutionSummary, auditStatusLabels, findingStatusLabels, type QualityUser } from './quality.model'
+import { auditExecutionSummary, auditStatusLabels, findingStatusLabels, formatAuditPlannedPeriod, type QualityUser } from './quality.model'
 import { AuditProgramProcessPriorityMatrix } from './AuditProgramProcessPriority'
 import { auditProgramLoadErrorMessage } from './audit-program-error'
 
@@ -384,7 +384,8 @@ export function AuditProgramsPage({
           <button type="button" className="quality-kpi-action" onClick={() => openFirstAuditMatching((audit) => audit.findings.some((finding) => finding.status !== 'VERIFIED'))} aria-label="Abrir un expediente con hallazgos abiertos"><KPICard icon="!" label="Hallazgos abiertos" value={auditIndicators.openFindings} tone="red" hint="Abrir expediente" /></button>
           <button type="button" className="quality-kpi-action" onClick={() => openFirstAuditMatching((audit) => audit.findings.some((finding) => finding.actions?.some((action) => action.required && action.status !== 'COMPLETED' && action.status !== 'CANCELLED')))} aria-label="Abrir un expediente con acciones pendientes"><KPICard icon="↗" label="Acciones pendientes" value={auditIndicators.pendingActions} tone="purple" hint="Abrir expediente" /></button>
           {programCompliance !== null && <button type="button" className="quality-kpi-action" onClick={() => filterProgramStatus('COMPLETED')} aria-label="Filtrar programas finalizados"><KPICard icon="✓" label="Cumplimiento de programas" value={programCompliance} tone="blue" hint="Ver programas finalizados" /></button>}
-        </section>
+          {upcomingAudits.length > 0 && <div className="quality-planned-period-summary" aria-label="Periodos planificados próximos">{upcomingAudits.slice(0, 3).map((audit) => <span key={audit.id}><strong>{audit.code}</strong>{formatAuditPlannedPeriod(audit.plannedDate, audit.plannedEndDate, formatDate)}</span>)}</div>}
+          </section>
 
         <section className="quality-overview-visuals" aria-label="Resumen visual de calidad">
           <article className="panel quality-overview-chart">

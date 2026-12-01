@@ -565,14 +565,14 @@ const weightingView = (weighting: { id: string; crossId: string; impactoEstrateg
  * Relación que necesita Checky para leer cruces, sus dos factores y su ponderación en una sola
  * consulta. No añade ningún campo a la respuesta de la ruta de cruces: solo sirve al contexto.
  */
-const checkyCrossInclude = { factor1: true, factor2: true, weighting: true } as const
+type CheckyCrossInclude = { factor1: true; factor2: true; weighting: true }
 
 /**
  * Traduce las filas de strategicCross con su ponderación incluida al shape que consume Checky.
  * Solo se lee lo que ya está en la BD: weightedScore se copia sin tocarlo y weightingBand se
  * deduce de ese número con los mismos rangos que ve el usuario en pantalla.
  */
-const checkyWeightingsFromCrosses = (crosses: Array<Prisma.StrategicCrossGetPayload<{ include: typeof checkyCrossInclude }>>): CheckyWeighting[] => {
+const checkyWeightingsFromCrosses = (crosses: Array<Prisma.StrategicCrossGetPayload<{ include: CheckyCrossInclude }>>): CheckyWeighting[] => {
   const factorRef = (factor: { id: string; type: string; description: string }) => ({ id: factor.id, type: factor.type, description: factor.description })
   return crosses.flatMap((cross) => {
     if (!cross.weighting) return []
@@ -2104,6 +2104,7 @@ const auditView = (audit: AuditWithInclude) => ({
   criteria: audit.criteria,
   status: audit.status,
   plannedDate: audit.plannedDate,
+  plannedEndDate: audit.plannedEndDate,
   startDate: audit.startDate,
   endDate: audit.endDate,
   summary: audit.summary,
@@ -2416,6 +2417,7 @@ const auditCreationChanges = (audit: AuditWithInclude): RiskAuditChange[] => [
   { field: 'scope', label: 'Alcance', previousValue: null, newValue: auditValue(audit.scope) },
   { field: 'criteria', label: 'Criterios', previousValue: null, newValue: auditValue(audit.criteria) },
   { field: 'plannedDate', label: 'Fecha planificada', previousValue: null, newValue: auditValue(audit.plannedDate) },
+  { field: 'plannedEndDate', label: 'Fecha de finalización planificada', previousValue: null, newValue: auditValue(audit.plannedEndDate) },
   { field: 'leadAuditorId', label: 'Auditor líder', previousValue: null, newValue: audit.leadAuditor?.name ?? null },
   { field: 'responsibleId', label: 'Responsable', previousValue: null, newValue: audit.responsible?.name ?? null },
 ]
@@ -2439,6 +2441,7 @@ const updatedAuditChanges = (existing: AuditWithInclude, data: Prisma.AuditUnche
   pushIfChanged('objectives', 'Objetivos', existing.objectives, data.objectives)
   pushIfChanged('criteria', 'Criterios', existing.criteria, data.criteria)
   pushIfChanged('plannedDate', 'Fecha planificada', existing.plannedDate, data.plannedDate)
+  pushIfChanged('plannedEndDate', 'Fecha de finalización planificada', existing.plannedEndDate, data.plannedEndDate)
   if (data.leadAuditorId !== undefined && data.leadAuditorId !== existing.leadAuditorId) {
     changes.push({ field: 'leadAuditorId', label: 'Auditor líder', previousValue: existing.leadAuditor?.name ?? null, newValue: people.leadAuditor ?? null })
   }
@@ -5963,6 +5966,12 @@ response.json({
     | { ok: true; context: AuditChecklistContextActivity }
     | { ok: false; status: 404 | 409; error: string }
 
+  const customProcessNotePrefix = '[EVIDENTIA:PROCESO_NO_CATALOGADO] '
+  const customProcessFromActivityNotes = (notes: string | null | undefined): string | null => {
+    const line = notes?.split('\n').find((item) => item.startsWith(customProcessNotePrefix) && item.slice(customProcessNotePrefix.length).trim())
+    return line ? line.slice(customProcessNotePrefix.length).trim() : null
+  }
+
   const resolveAuditChecklistActivity = async (audit: AuditWithInclude, activityId: string, requestedDimension: AuditChecklistContextActivity['requestedDimension']): Promise<AuditChecklistActivityResolution> => {
     const plan = await db.auditPlan.findUnique({
       where: { auditId: audit.id },
@@ -5975,6 +5984,7 @@ response.json({
             type: true,
             title: true,
             description: true,
+            notes: true,
             status: true,
             processId: true,
             process: { select: { id: true, companyId: true, code: true, name: true, objective: true, description: true } },
@@ -6014,6 +6024,7 @@ response.json({
               description: activity.process.description,
             }
           : null,
+        customProcess: customProcessFromActivityNotes(activity.notes),
         requestedDimension,
       },
     }
@@ -6215,6 +6226,12 @@ response.json({
       where: { findingId, required: true, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
     })
 
+  /** Acciones correctivas obligatorias abiertas en cualquier hallazgo de la auditoría. */
+  const pendingAuditActions = (client: Prisma.TransactionClient | PrismaClient, auditId: string) =>
+    client.auditCorrectiveAction.count({
+      where: { finding: { auditId }, required: true, status: { notIn: ['COMPLETED', 'CANCELLED'] } },
+    })
+
   /** Actividades sin ejecución final o canceladas sin justificación escrita. */
   const pendingAuditActivities = async (client: Prisma.TransactionClient | PrismaClient, auditId: string) => {
     const plan = await client.auditPlan.findUnique({ where: { auditId }, select: { activities: { select: { status: true, notes: true } } } })
@@ -6245,6 +6262,15 @@ response.json({
       const treatmentReady = finding.actions.some((action) => Boolean(action.responsibleId && activeUsers.has(action.responsibleId) && action.dueDate && action.implementationPlan?.trim()))
       return !findingReady || !treatmentReady
     }).length
+  }
+
+  /** No se puede cerrar una auditoría con una no conformidad resuelta sin verificación de eficacia. */
+  const pendingAuditEfficacy = async (client: Prisma.TransactionClient | PrismaClient, auditId: string) => {
+    const findings = await client.auditFinding.findMany({
+      where: { auditId, type: 'NONCONFORMITY', status: 'RESOLVED' },
+      select: { efficacyVerification: true },
+    })
+    return findings.filter((finding) => !finding.efficacyVerification?.trim()).length
   }
 
   /** Informe aprobado, PDF disponible y snapshot vigente frente al expediente oficial. */
@@ -6442,6 +6468,7 @@ response.json({
       objectives: parsed.data.objectives || null,
       criteria: parsed.data.criteria,
       plannedDate: parsed.data.plannedDate || null,
+      plannedEndDate: parsed.data.plannedEndDate || null,
       leadAuditorId: leadAuditor.userId,
       responsibleId: responsible.userId,
     }, { processIds: relations.processIds, procedureIds: relations.procedureIds })
@@ -6516,6 +6543,7 @@ response.json({
     if (parsed.data.objectives !== undefined) data.objectives = parsed.data.objectives || null
     if (parsed.data.criteria !== undefined) data.criteria = parsed.data.criteria
     if (parsed.data.plannedDate !== undefined) data.plannedDate = parsed.data.plannedDate || null
+    if (parsed.data.plannedEndDate !== undefined) data.plannedEndDate = parsed.data.plannedEndDate || null
     if (parsed.data.leadAuditorId !== undefined) {
       const leadAuditor = await resolveUserInCompany(parsed.data.leadAuditorId, process.companyId, 'lead auditor')
       if (!leadAuditor.ok) {
@@ -6611,7 +6639,7 @@ response.json({
     // 'blocked' in result no estrecha la unión y typeof result.blocked queda con undefined.
     type AuditStatusChangeResult =
       | null
-      | { blocked: 'CHECKLIST_PENDING' | 'CHECKLIST_FINDING_MISSING' | 'ACTIVITIES_PENDING' | 'INDEPENDENCE_PENDING' | 'FOLLOW_UP_PLAN_PENDING' | 'FOLLOW_UP_RESPONSIBLE_REQUIRED' | 'REPORT_PENDING' | 'REPORT_STALE' | 'EVIDENCE_PENDING' | 'EVIDENCE_FAILED' | 'EVIDENCE_DELETE_PENDING'; pending: number }
+      | { blocked: 'CHECKLIST_PENDING' | 'CHECKLIST_FINDING_MISSING' | 'ACTIVITIES_PENDING' | 'INDEPENDENCE_PENDING' | 'ACTIONS_PENDING' | 'FOLLOW_UP_PLAN_PENDING' | 'FOLLOW_UP_RESPONSIBLE_REQUIRED' | 'EFFICACY_PENDING' | 'REPORT_PENDING' | 'REPORT_STALE' | 'EVIDENCE_PENDING' | 'EVIDENCE_FAILED' | 'EVIDENCE_DELETE_PENDING'; pending: number }
       | { invalidTransition: true }
       | { audit: AuditWithInclude }
     const result = await db.$transaction(async (tx): Promise<AuditStatusChangeResult> => {
@@ -6632,6 +6660,11 @@ response.json({
         if (pending > 0) return { blocked: 'CHECKLIST_PENDING' as const, pending }
         const missingFindings = await pendingChecklistFindingLinks(tx, existing.id)
         if (missingFindings > 0) return { blocked: 'CHECKLIST_FINDING_MISSING' as const, pending: missingFindings }
+        const pendingActions = await pendingAuditActions(tx, existing.id)
+        if (pendingActions > 0) {
+          const activeFollowUp = await tx.auditFollowUp.findUnique({ where: { auditId: existing.id }, select: { status: true } })
+          if (!activeFollowUp || !isActiveAuditFollowUpStatus(activeFollowUp.status)) return { blocked: 'ACTIONS_PENDING' as const, pending: pendingActions }
+        }
         const followUpPlan = await pendingAuditFollowUpPlanning(tx, existing.id)
         if (followUpPlan > 0) {
           if (!locked.responsibleId) return { blocked: 'FOLLOW_UP_RESPONSIBLE_REQUIRED' as const, pending: followUpPlan }
@@ -6647,6 +6680,8 @@ response.json({
             : await tx.auditFollowUp.create({ data: { auditId: existing.id, scope: followUpScope, responsibleId: locked.responsibleId, enabledById: request.user!.id }, select: { id: true } })
           await auditEventWrite(tx, { auditId: existing.id, eventType: AuditEventType.AUDIT_FOLLOW_UP_ENABLED, summary: 'Seguimiento CAPA habilitado durante el cierre', actor, metadata: { followUpId: enabled.id, pendingFindings: followUpPlan } })
         }
+        const pendingEfficacy = await pendingAuditEfficacy(tx, existing.id)
+        if (pendingEfficacy > 0) return { blocked: 'EFFICACY_PENDING' as const, pending: pendingEfficacy }
         const pendingEvidence = await pendingAuditEvidenceFiles(tx, existing.id, 'PENDING')
         if (pendingEvidence > 0) return { blocked: 'EVIDENCE_PENDING' as const, pending: pendingEvidence }
         const failedEvidence = await pendingAuditEvidenceFiles(tx, existing.id, 'FAILED')
@@ -6688,10 +6723,12 @@ response.json({
       const blockedMessages: Record<typeof result.blocked, string> = {
         CHECKLIST_PENDING: `The audit cannot be closed while ${result.pending} required checklist item(s) are still pending`,
         CHECKLIST_FINDING_MISSING: `The audit cannot be closed while ${result.pending} nonconform checklist item(s) have no linked finding`,
+        ACTIONS_PENDING: `The audit cannot be closed while ${result.pending} required corrective action(s) remain open`,
         ACTIVITIES_PENDING: `The audit cannot be closed while ${result.pending} planned activity(ies) remain unfinished or unjustified`,
         INDEPENDENCE_PENDING: `The audit cannot be closed while ${result.pending} active auditor independence declaration(s) remain unresolved`,
         FOLLOW_UP_PLAN_PENDING: `The audit cannot be closed while ${result.pending} finding(s) lack an active responsible, due date or formal treatment plan`,
         FOLLOW_UP_RESPONSIBLE_REQUIRED: 'The audit cannot be closed with pending findings until an active audit responsible is assigned for CAPA follow-up',
+        EFFICACY_PENDING: `The audit cannot be closed while ${result.pending} resolved nonconformity(ies) lack an efficacy verification`,
         REPORT_PENDING: 'The audit cannot be closed until the report is approved and its official PDF is available',
         REPORT_STALE: 'The audit cannot be closed because the approved report is out of date with the official audit record',
         EVIDENCE_PENDING: `The audit cannot be closed while ${result.pending} evidence file(s) are pending storage synchronization`,
@@ -13458,7 +13495,8 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
         })
       }
        const pendingResponsibleId = requestedResponsibleId && requestedResponsibleId !== existing.responsibleId ? requestedResponsibleId : null
-       const { responsibleId: _responsibleId, ...actionItemData } = parsed.data
+        const actionItemData = { ...parsed.data }
+        delete actionItemData.responsibleId
        const updated = await tx.actionItem.update({
          where: { id: existing.id },
          data: { ...actionItemData, ...(requestedResponsibleId !== undefined && !pendingResponsibleId ? { responsibleId: requestedResponsibleId } : {}) },
@@ -13472,25 +13510,22 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
        if (requestedResponsibleId !== undefined && !pendingResponsibleId) ticketData.assignedToId = requestedResponsibleId
       if (parsed.data.dueDate !== undefined) ticketData.dueDate = parsed.data.dueDate
       if (parsed.data.status !== undefined) ticketData.status = actionItemToTicketStatus[parsed.data.status]
-       let linkedTicketId: string
-       let linkedTicket: Prisma.TicketGetPayload<{ include: typeof ticketInclude }>
-         if (linked) {
-           linkedTicketId = linked.id
-           linkedTicket = linked
-           if (Object.keys(ticketData).length > 0) {
-             const updatedTicket = await tx.ticket.update({ where: { id: linked.id }, data: ticketData, include: ticketInclude })
-             await ticketAuditWriteDiff(tx, linked.id, request.user!, ticketAuditSnapshot(linked), ticketAuditSnapshot(updatedTicket), { actionItemId: updated.id, origin: 'ACTION_ITEM' })
-             linkedTicket = updatedTicket
-           }
-         } else {
-           linkedTicket = await tx.ticket.create({ data: ticketDataFromActionItem({ title: updated.title, description: updated.description, status: updated.status, priority: updated.priority, responsibleId: updated.responsibleId, dueDate: updated.dueDate, actionItemId: updated.id, createdById: request.user!.id }, pendingResponsibleId ? null : updated.responsibleId), include: ticketInclude })
-           linkedTicketId = linkedTicket.id
-           await ticketAuditWrite(tx, {
-            ticketId: linkedTicket.id,
+        let linkedTicketId: string
+          if (linked) {
+            linkedTicketId = linked.id
+            if (Object.keys(ticketData).length > 0) {
+              const updatedTicket = await tx.ticket.update({ where: { id: linked.id }, data: ticketData, include: ticketInclude })
+              await ticketAuditWriteDiff(tx, linked.id, request.user!, ticketAuditSnapshot(linked), ticketAuditSnapshot(updatedTicket), { actionItemId: updated.id, origin: 'ACTION_ITEM' })
+            }
+          } else {
+            const createdTicket = await tx.ticket.create({ data: ticketDataFromActionItem({ title: updated.title, description: updated.description, status: updated.status, priority: updated.priority, responsibleId: updated.responsibleId, dueDate: updated.dueDate, actionItemId: updated.id, createdById: request.user!.id }, pendingResponsibleId ? null : updated.responsibleId), include: ticketInclude })
+            linkedTicketId = createdTicket.id
+            await ticketAuditWrite(tx, {
+             ticketId: createdTicket.id,
            eventType: TicketAuditEventType.TICKET_CREATED,
            summary: 'Ticket de actividad creado',
            actor: request.user!,
-           changes: ticketAuditCreatedChanges(ticketAuditSnapshot(linkedTicket)),
+            changes: ticketAuditCreatedChanges(ticketAuditSnapshot(createdTicket)),
             metadata: { actionItemId: updated.id, origin: 'ACTION_ITEM' },
           })
           }

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
 import { api, apiUpload, ApiError, apiUrl } from '../../api'
 import checkyImage from '../../assets/Aprobado por checky.png'
@@ -13,7 +13,9 @@ import type {
   AuditEvidenceFile,
   AuditFinding,
   AuditPlan,
+  AuditPlanResponse,
   AuditPlanActivity,
+  AuditTeamResponse,
   AuditFindingStatus,
   AuditStatus,
   EvidenceStorageOperation,
@@ -25,6 +27,11 @@ import { AuditPlanSection } from './AuditPlanSection'
 import { FindingDossier } from './FindingDossier'
 import { AuditReportPanel } from './AuditReportPanel'
 import { AuditFollowUpPanel } from './AuditFollowUpPanel'
+import { ChecklistItemModal, type ChecklistItemTarget } from './ChecklistItemModal'
+import { ChecklistCheckyModal, ChecklistCheckyReview, type ChecklistActivityContext } from './ChecklistCheckyReview'
+import { customProcessFromNotes } from './audit-plan.model'
+import { teamReadiness } from './audit-team.model'
+import { enabledAuditSections, executionHasResults, executionStarted, type AuditNavigationFacts } from './audit-navigation.model'
 import {
   actionPriorityLabels,
   actionStatusLabels,
@@ -47,13 +54,13 @@ import {
   dedupeAuditChecklistAIProposals,
   draftFromFinding,
   emptyActionDraft,
-  emptyChecklistDraft,
   emptyChecklistItemDraft,
   emptyEvidenceDraft,
   emptyFindingDraft,
   evidenceFileRelationLabel,
   evidenceStorageStateLabels,
   evidenceStorageStateMessages,
+  formatAuditPlannedPeriod,
   findingSeverityLabels,
   findingStatusLabels,
   findingTransitions,
@@ -68,7 +75,6 @@ import {
   type AuditChecklistAIProposal,
   type AuditChecklistAIDimension,
   type AuditWorkspaceSection,
-  type ChecklistDraft,
   type ChecklistItemDraft,
   type EvidenceDraft,
   type FindingDraft,
@@ -96,16 +102,6 @@ const closeBlockerMessage = (reason: string, count: number): string => {
 type AuditChecklistAIProcessFilter = 'ALL' | Process['type']
 type EvidenceAnchor = { findingId?: string; actionId?: string; itemId?: string; evidenceId?: string; evidenceFileId?: string }
 type EvidenceOperationResponse = { operationId?: string; operationStatus?: EvidenceStorageOperation['status']; file?: AuditEvidenceFile | null }
-type ChecklistActivityContext = {
-  activityId: string
-  activityTitle: string
-  activityStatus: AuditPlanActivity['status']
-  processLabel: string | null
-  mode: 'manual' | 'checky'
-  dimension: AuditChecklistAIDimension | ''
-  createdItemIds: string[]
-  linkedItemIds: string[]
-}
 type FindingActivityContext = {
   activityId: string
   activityTitle: string
@@ -205,13 +201,11 @@ function checklistCriteriaFromDraft(draft: ChecklistItemDraft): string {
 
 const sectionTabs: Array<{ id: AuditWorkspaceSection; label: string }> = [
   { id: 'resumen', label: 'Resumen' },
-  { id: 'plan', label: 'Plan de auditoría' },
   { id: 'equipo', label: 'Equipo auditor' },
+  { id: 'plan', label: 'Plan de auditoría' },
   { id: 'checklist', label: 'Checklist' },
   { id: 'hallazgos', label: 'Hallazgos' },
   { id: 'informe', label: 'Informe de auditoría' },
-  { id: 'seguimiento', label: 'Seguimiento CAPA' },
-  { id: 'historial', label: 'Historial' },
 ]
 
 const sectionLabels: Record<AuditWorkspaceSection, string> = {
@@ -227,20 +221,6 @@ const sectionLabels: Record<AuditWorkspaceSection, string> = {
   historial: 'Historial',
 }
 
-type AuditStageId = 'planificacion' | 'ejecucion' | 'hallazgos' | 'informe' | 'seguimiento'
-
-const auditStages: Array<{ id: AuditStageId; label: string; sections: AuditWorkspaceSection[]; defaultSection: AuditWorkspaceSection }> = [
-  { id: 'planificacion', label: 'Planificación', sections: ['resumen', 'plan', 'equipo'], defaultSection: 'plan' },
-  { id: 'ejecucion', label: 'Ejecución', sections: ['checklist'], defaultSection: 'checklist' },
-  { id: 'hallazgos', label: 'Hallazgos', sections: ['hallazgos'], defaultSection: 'hallazgos' },
-  { id: 'informe', label: 'Informe', sections: ['informe'], defaultSection: 'informe' },
-  { id: 'seguimiento', label: 'Seguimiento CAPA', sections: ['seguimiento'], defaultSection: 'seguimiento' },
-]
-
-function stageForSection(section: AuditWorkspaceSection): AuditStageId | null {
-  return auditStages.find((stage) => stage.sections.includes(section))?.id ?? null
-}
-
 function visibleSection(section: AuditWorkspaceSection): AuditWorkspaceSection {
   return section
 }
@@ -251,11 +231,12 @@ function visibleSection(section: AuditWorkspaceSection): AuditWorkspaceSection {
  * servidor (transiciones, gates de cierre, bloqueos terminales); el cliente solo anticipa los
  * bloqueos para mostrar qué falta, sin sustituir la validación del backend.
  */
-export function AuditDetailView({ audit: initial, users, processes, canWrite, onChanged, onBack, onEdit, onError, onNotice, initialSection = 'resumen', companyName }: {
+export function AuditDetailView({ audit: initial, users, processes, canWrite, currentUserId, onChanged, onBack, onEdit, onError, onNotice, initialSection = 'resumen', companyName }: {
   audit: Audit
   users: QualityUser[]
   processes: Process[]
   canWrite: boolean
+  currentUserId?: string
   onChanged: () => Promise<void> | void
   onBack: () => void
   onEdit: () => void
@@ -266,21 +247,23 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
 }) {
   const [audit, setAudit] = useState(initial)
   const [activeSection, setActiveSection] = useState<AuditWorkspaceSection>(() => visibleSection(initialSection))
+  const [navigationFacts, setNavigationFacts] = useState<AuditNavigationFacts>({ teamMembers: null, plan: null })
+  const [navigationLoading, setNavigationLoading] = useState(true)
   const [history, setHistory] = useState<AuditEvent[]>([])
   const [historyLoaded, setHistoryLoaded] = useState(false)
+  const [historyAuditIdState, setHistoryAuditIdState] = useState(initial.id)
   const [historyLoading, setHistoryLoading] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(true)
   const [historyError, setHistoryError] = useState('')
-  const [checklistDraft, setChecklistDraft] = useState<ChecklistDraft>({ name: '' })
   const [checklistSearch, setChecklistSearch] = useState('')
   const [checklistResultFilter, setChecklistResultFilter] = useState<typeof checklistResults[number] | ''>('')
   const [checklistDimensionFilter, setChecklistDimensionFilter] = useState<AuditChecklistAIDimension | ''>('')
   const [checklistProcessFilter, setChecklistProcessFilter] = useState('')
   const [itemDraft, setItemDraft] = useState<ChecklistItemDraft>(emptyChecklistItemDraft)
-  const [itemFor, setItemFor] = useState<{ checklistId: string; item: AuditChecklistItem | null } | null>(null)
+  const [itemFor, setItemFor] = useState<ChecklistItemTarget | null>(null)
   const [itemError, setItemError] = useState('')
+  const [pendingChecklistLink, setPendingChecklistLink] = useState<{ activityId: string; itemIds: string[] } | null>(null)
   const [aiProposals, setAIProposals] = useState<AuditChecklistAIProposal[]>([])
-  const [aiChecklistId, setAIChecklistId] = useState('')
   const [aiGenerating, setAIGenerating] = useState(false)
   const [aiError, setAIError] = useState('')
   const [aiMissingInformation, setAIMissingInformation] = useState<string[]>([])
@@ -315,6 +298,29 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
   const [closeSummary, setCloseSummary] = useState('')
   const [closeError, setCloseError] = useState('')
   const historyAuditId = useRef(initial.id)
+  const checklistActivityPlanUpdater = useRef<((plan: AuditPlan) => void) | null>(null)
+  const checklistInitialization = useRef<Promise<AuditChecklist> | null>(null)
+
+  const refreshNavigationFacts = useCallback(async () => {
+    setNavigationLoading(true)
+    try {
+      const [teamResult, planResult] = await Promise.all([
+        api<AuditTeamResponse>(`/audits/${audit.id}/team`),
+        api<AuditPlanResponse>(`/audits/${audit.id}/plan`),
+      ])
+      setNavigationFacts({ teamMembers: teamResult.members, plan: planResult.plan })
+    } catch (requestError) {
+      console.error('[quality] failed to load audit navigation facts', requestError)
+      setNavigationFacts({ teamMembers: null, plan: null })
+    } finally {
+      setNavigationLoading(false)
+    }
+  }, [audit.id])
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => { void refreshNavigationFacts() }, 0)
+    return () => window.clearTimeout(timer)
+  }, [refreshNavigationFacts])
 
   // Sincroniza el estado local cuando el padre reemplaza el objeto seleccionado (p. ej. tras
   // recargar la lista); la clave del estado es el id de la auditoría.
@@ -323,8 +329,9 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     setAuditKey(initial.id)
     setAudit(initial)
     setActiveSection(visibleSection(initialSection))
+    setNavigationFacts({ teamMembers: null, plan: null })
+    setNavigationLoading(true)
     setAIProposals([])
-    setAIChecklistId('')
     setAIError('')
     setAIMissingInformation([])
     setAIProcessFilter('ALL')
@@ -336,12 +343,13 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     setAIExpandedProposalIds(new Set())
     setResponseEditorFor(null)
     setChecklistActivityContext(null)
+    setPendingChecklistLink(null)
     setFindingActivityContext(null)
     setEvidenceFilter(null)
     setEvidenceOperations({})
     setEvidenceActivityContext(null)
     setEvidenceDraft(emptyEvidenceDraft)
-    historyAuditId.current = initial.id
+    setHistoryAuditIdState(initial.id)
     setClosing(false)
     setCloseSummary('')
     setCloseError('')
@@ -453,28 +461,42 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
       if (overdueDiff !== 0) return overdueDiff
       return (left.action.dueDate ?? '9999-12-31').localeCompare(right.action.dueDate ?? '9999-12-31')
     })
-  const historyForCurrentAudit = historyAuditId.current === audit.id
+  const historyForCurrentAudit = historyAuditIdState === audit.id
   const dossierFinding = dossierFindingId ? audit.findings.find((finding) => finding.id === dossierFindingId) ?? null : null
-  const activeStage = stageForSection(activeSection)
+  const enabledSections = enabledAuditSections(audit, navigationFacts)
+  const contextualSection = activeSection === 'evidencias'
+    || activeSection === 'acciones'
+    || activeSection === 'seguimiento'
+    || activeSection === 'historial'
+  const sectionNeedsFallback = !contextualSection
+    && !enabledSections.has(activeSection)
+    && (audit.status === 'PLANNED' || !navigationLoading)
+  const displaySection = sectionNeedsFallback ? 'resumen' : activeSection
+  const teamReady = navigationFacts.teamMembers !== null && teamReadiness(navigationFacts.teamMembers) === 'READY'
+  const planAvailable = teamReady || Boolean(navigationFacts.plan)
+  const activityExecutionStarted = executionStarted(navigationFacts.plan)
+  const executionResultsAvailable = executionHasResults(navigationFacts.plan)
   const nextStep = terminal
-    ? { section: 'historial' as AuditWorkspaceSection, title: 'Revisa la trazabilidad del expediente', detail: 'La auditoría está cerrada. Consulta los cambios y decisiones registradas.', action: 'Abrir historial' }
-    : audit.status === 'PLANNED'
-      ? { section: 'plan' as AuditWorkspaceSection, title: 'Completa la preparación', detail: 'Confirma el alcance, el equipo y el plan antes de iniciar la ejecución.', action: 'Ir a planificación' }
-      : checklistPending > 0
-        ? { section: 'checklist' as AuditWorkspaceSection, title: 'Completa el checklist obligatorio', detail: `${checklistPending} ${wordForCount(checklistPending, 'criterio obligatorio requiere', 'criterios obligatorios requieren')} evaluación.`, action: 'Abrir checklist' }
-        : results.findingsOpen > 0
-          ? { section: 'hallazgos' as AuditWorkspaceSection, title: 'Revisa los hallazgos abiertos', detail: `${results.findingsOpen} ${wordForCount(results.findingsOpen, 'hallazgo sigue', 'hallazgos siguen')} en seguimiento.`, action: 'Ver hallazgos' }
-          : openActions > 0
-            ? { section: 'seguimiento' as AuditWorkspaceSection, title: 'Continúa el seguimiento CAPA', detail: `${openActions} ${wordForCount(openActions, 'acción obligatoria permanece', 'acciones obligatorias permanecen')} abierta.`, action: 'Ver seguimiento' }
-            : { section: 'informe' as AuditWorkspaceSection, title: 'Prepara el informe de auditoría', detail: 'No hay pendientes críticos visibles. Consolida los resultados y las conclusiones.', action: 'Abrir informe' }
-  const stageMeta: Record<AuditStageId, string> = {
-    planificacion: audit.status === 'PLANNED' ? 'Por iniciar' : 'Registrada',
-    ejecucion: checklistTotal > 0 ? `${checklistPercent}% evaluado` : 'Sin checklist',
-    hallazgos: results.findingsTotal > 0 ? `${results.findingsOpen} abiertos` : 'Sin hallazgos',
-    informe: audit.summary ? 'Resumen disponible' : 'Pendiente',
-    seguimiento: openActions > 0 ? `${openActions} pendientes` : 'Al día',
-  }
-  const checklistProcessOptions = processes.filter((process) => (audit.checklists ?? []).some((checklist) => checklist.items.some((item) => (item as AuditChecklistItem & { processId?: string }).processId === process.id)))
+    ? { section: 'resumen' as AuditWorkspaceSection, title: 'Auditoría cerrada', detail: 'Consulta el resumen del expediente y usa el botón Historial del encabezado para revisar la trazabilidad.', action: 'Volver al resumen' }
+      : audit.status === 'PLANNED'
+        ? { section: 'resumen' as AuditWorkspaceSection, title: 'Inicia la auditoría', detail: 'Confirma el inicio para habilitar la composición del equipo auditor.', action: 'Revisar resumen' }
+        : navigationLoading
+          ? { section: 'resumen' as AuditWorkspaceSection, title: 'Comprobando el avance', detail: 'Estamos verificando el equipo, el plan y la ejecución registrados.', action: 'Ver resumen' }
+          : !teamReady
+            ? { section: 'equipo' as AuditWorkspaceSection, title: 'Conforma el equipo auditor', detail: 'Asigna un líder y completa las validaciones de independencia antes de preparar el plan.', action: 'Configurar equipo' }
+            : !planAvailable
+              ? { section: 'plan' as AuditWorkspaceSection, title: 'Prepara el plan de auditoría', detail: 'Define la metodología y la agenda para poder aprobar el plan.', action: 'Abrir plan de auditoría' }
+              : navigationFacts.plan?.status !== 'APPROVED'
+                ? { section: 'plan' as AuditWorkspaceSection, title: 'Aprueba el plan de auditoría', detail: 'Completa sus validaciones y apruébalo para habilitar el checklist.', action: 'Revisar plan de auditoría' }
+                : !activityExecutionStarted
+                  ? { section: 'checklist' as AuditWorkspaceSection, title: 'Prepara el checklist', detail: 'Revisa los criterios antes de iniciar la ejecución de las actividades.', action: 'Abrir checklist' }
+                  : !executionResultsAvailable
+                    ? { section: 'hallazgos' as AuditWorkspaceSection, title: 'Registra los resultados de ejecución', detail: 'Las actividades ya comenzaron. Documenta hallazgos y resultados para continuar.', action: 'Abrir hallazgos' }
+                    : { section: 'informe' as AuditWorkspaceSection, title: 'Prepara el informe de auditoría', detail: 'Ya existen resultados de ejecución para preparar el borrador.', action: 'Abrir informe' }
+  const allChecklistItems = Array.from(
+    (audit.checklists ?? []).flatMap((checklist) => checklist.items),
+  ).filter((item, index, items) => items.findIndex((candidate) => candidate.id === item.id) === index)
+  const checklistProcessOptions = processes.filter((process) => allChecklistItems.some((item) => (item as AuditChecklistItem & { processId?: string }).processId === process.id))
   const checklistSearchTerm = checklistSearch.trim().toLowerCase()
   const checklistMatches = (item: AuditChecklistItem) => {
     const context = checklistItemContext(item.criteria)
@@ -486,12 +508,12 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
       && (!checklistDimensionFilter || context.dimension.toLowerCase().includes(dimensionLabel.toLowerCase()) || context.dimension.toUpperCase().includes(checklistDimensionFilter))
       && (!checklistProcessFilter || itemProcessId === checklistProcessFilter)
   }
-  const filteredChecklists = (audit.checklists ?? []).map((checklist) => ({ checklist, items: checklist.items.filter(checklistMatches) }))
-  const visibleChecklistCount = filteredChecklists.reduce((count, entry) => count + entry.items.length, 0)
+  const filteredChecklistItems = allChecklistItems.filter(checklistMatches)
+  const visibleChecklistCount = filteredChecklistItems.length
   const historyLoadedForCurrentAudit = historyLoaded && historyForCurrentAudit
   const historyLoadingForCurrentAudit = historyLoading && historyForCurrentAudit
   const contextualChecklistItems = checklistActivityContext
-    ? (audit.checklists ?? []).flatMap((checklist) => checklist.items).filter((item) => checklistActivityContext.createdItemIds.includes(item.id))
+     ? allChecklistItems.filter((item) => checklistActivityContext.createdItemIds.includes(item.id))
     : []
   const contextualChecklistPendingIds = checklistActivityContext?.createdItemIds.filter((itemId) => !checklistActivityContext.linkedItemIds.includes(itemId)) ?? []
 
@@ -508,33 +530,46 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     if (nextSection === 'historial' && !historyLoadedForCurrentAudit && !historyLoadingForCurrentAudit) void loadHistory()
   }
 
-  function openChecklistCreationFromActivity(activity: AuditPlanActivity, mode: ChecklistActivityContext['mode']) {
+  async function ensureChecklistContainer(): Promise<AuditChecklist> {
+    const existing = audit.checklists?.[0]
+    if (existing) return existing
+    if (checklistInitialization.current) return checklistInitialization.current
+    const pending = api<{ checklist: AuditChecklist }>(`/audits/${audit.id}/checklists`, {
+      method: 'POST',
+      body: JSON.stringify({ name: 'Checklist oficial' }),
+    }).then(({ checklist }) => {
+      setAudit((current) => ({ ...current, checklists: [...(current.checklists ?? []), checklist] }))
+      return checklist
+    })
+    checklistInitialization.current = pending
+    try {
+      return await pending
+    } finally {
+      checklistInitialization.current = null
+    }
+  }
+
+  function openChecklistCreationFromActivity(activity: AuditPlanActivity, mode: ChecklistActivityContext['mode'], onLinked?: (plan: AuditPlan) => void) {
     if (activity.status !== 'IN_PROGRESS' || readonly || busy || aiGenerating) return
     if (aiProposals.length > 0) {
-      selectSection('checklist')
       onNotice('Termina, guarda o descarta la revisión actual antes de iniciar otra solicitud contextual.')
       return
     }
     setAIError('')
     setAIMissingInformation([])
+    checklistActivityPlanUpdater.current = onLinked ?? null
     setChecklistActivityContext({
       activityId: activity.id,
       activityTitle: activity.title,
       activityStatus: activity.status,
-      processLabel: activity.process ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}` : null,
+      processLabel: activity.process ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}` : customProcessFromNotes(activity.notes) ? `Otro · ${customProcessFromNotes(activity.notes)}` : null,
       mode,
       dimension: '',
       createdItemIds: [],
       linkedItemIds: [],
     })
-    selectSection('checklist')
     if (mode === 'manual') {
-      const targetChecklist = audit.checklists?.[0]
-      if (!targetChecklist) {
-        onNotice('Crea primero una lista de verificación oficial para añadir la pregunta.')
-        return
-      }
-      openNewChecklistItem(targetChecklist.id)
+      openNewChecklistItem(audit.checklists?.[0]?.id ?? '')
       return
     }
   }
@@ -551,22 +586,6 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
       linkedFindingId: null,
     })
     startFinding(undefined, activity)
-  }
-
-  function openEvidenceCreationFromActivity(activity: AuditPlanActivity) {
-    if (activity.status !== 'IN_PROGRESS' || readonly || busy || evidenceSaving) return
-    setEvidenceActivityContext({
-      activityId: activity.id,
-      activityTitle: activity.title,
-      activityStatus: activity.status,
-      processLabel: activity.process ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}` : null,
-      kind: 'url',
-      registeredResourceId: null,
-      linkError: null,
-    })
-    setEvidenceDraft(emptyEvidenceDraft)
-    setUploadFor(null)
-    selectSection('evidencias')
   }
 
   async function linkContextEvidence(kind: 'url' | 'pdf', resourceId: string, context: EvidenceActivityContext): Promise<boolean> {
@@ -650,11 +669,12 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
       }
       const existingIds = (activity.resources?.checklistItems ?? []).map((item) => item.id)
        const itemIds = mergeAuditChecklistActivityItemIds(existingIds, context.createdItemIds)
-      await api(`/audits/${audit.id}/plan/activities/${activity.id}/execution/checklist-items`, {
+       const result = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan/activities/${activity.id}/execution/checklist-items`, {
         method: 'PUT',
         body: JSON.stringify({ itemIds }),
       })
       setChecklistActivityContext((current) => current ? { ...current, linkedItemIds: current.createdItemIds } : current)
+      checklistActivityPlanUpdater.current?.(result.plan)
       onNotice('Las preguntas aceptadas quedaron vinculadas a la actividad.')
     } catch (requestError) {
       onError(checklistAIError(requestError, 'No se pudieron vincular las preguntas a la actividad.'))
@@ -698,6 +718,15 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
 
   function returnToChecklistActivity() {
     selectSection('plan')
+  }
+
+  function closeCheckyActivityModal() {
+    setChecklistActivityContext(null)
+    setAIProposals([])
+    setAIError('')
+    setAIMissingInformation([])
+    setPendingChecklistLink(null)
+    checklistActivityPlanUpdater.current = null
   }
 
   function goToActions() {
@@ -859,22 +888,6 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     }
   }
 
-  async function saveChecklist(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (busy) return
-    setBusy(true)
-    try {
-      await api(`/audits/${audit.id}/checklists`, { method: 'POST', body: JSON.stringify(checklistDraft) })
-      setChecklistDraft(emptyChecklistDraft)
-      await reload()
-      onNotice('Lista de verificación creada.')
-    } catch (requestError) {
-      onError(findErrorMessage(requestError, 'No se pudo crear la lista.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   async function generateChecklistWithAI(context: ChecklistActivityContext | null = null) {
     if (readonly || aiGenerating || busy) return
     setAIGenerating(true)
@@ -892,8 +905,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
       const uniqueProposals = dedupeAuditChecklistAIProposals(existingQuestions, result.proposals)
       setAIProposals(uniqueProposals.map((proposal, index) => ({ ...proposal, id: `checky-${Date.now()}-${index}`, selected: true })))
       setAIExpandedProposalIds(new Set())
-      setAIChecklistId((current) => current || audit.checklists?.[0]?.id || '')
-      setAIMissingInformation(result.missingInformation)
+       setAIMissingInformation(result.missingInformation)
       if (uniqueProposals.length === 0 && result.missingInformation.length === 0) setAIError('Checky no encontró preguntas sustentadas en la documentación disponible.')
     } catch (requestError) {
       setAIError(checklistAIError(requestError, 'No se pudieron generar preguntas con IA-Checky.'))
@@ -903,16 +915,17 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
   }
 
   async function saveAIProposals() {
+    if (pendingChecklistLink) {
+      await retryPendingChecklistLink()
+      return
+    }
     const existingQuestions = (audit.checklists ?? []).flatMap((checklist) => checklist.items.map((item) => item.description))
     const selected = dedupeAuditChecklistAIProposals(existingQuestions, aiProposals.filter((proposal) => proposal.selected))
     if (selected.length === 0) {
       setAIError('Selecciona al menos una propuesta para guardar.')
       return
     }
-    if (!aiChecklistId || busy) {
-      setAIError('Selecciona una lista de verificación de destino.')
-      return
-    }
+    if (busy) return
     if (selected.some((proposal) => proposal.question.trim().length < 10 || proposal.expectedEvidence.trim().length < 3 || proposal.source.trim().length < 3)) {
       setAIError('Completa la pregunta, la evidencia esperada y la fuente antes de guardar.')
       return
@@ -921,31 +934,62 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     setAIError('')
     const savedIds = new Set<string>()
     const savedItemIds = new Set<string>()
+    const savedItems: AuditChecklistItem[] = []
+    const activityContext = checklistActivityContext?.mode === 'checky' ? checklistActivityContext : null
+    let creationError: unknown = null
     try {
+      const checklist = await ensureChecklistContainer()
       for (const proposal of selected) {
-        const criteria = checklistCriteriaFromAIProposal(proposal)
-        const result = await api<{ item: AuditChecklistItem }>(`/audits/${audit.id}/checklists/${aiChecklistId}/items`, {
-          method: 'POST',
-          body: JSON.stringify({ description: proposal.question.trim(), criteria, required: true }),
-        })
-        savedIds.add(proposal.id)
-        savedItemIds.add(result.item.id)
-      }
-      setAIProposals((current) => current.filter((proposal) => !savedIds.has(proposal.id)))
-      rememberContextItems([...savedItemIds])
-      await reload()
-      onNotice(`${savedIds.size} pregunta(s) de IA-Checky guardada(s).`)
-    } catch (requestError) {
-      setAIProposals((current) => current.filter((proposal) => !savedIds.has(proposal.id)))
-      rememberContextItems([...savedItemIds])
-      if (savedItemIds.size > 0) {
         try {
-          await reload()
-        } catch {
-          // Conserva el error original; la siguiente apertura del detalle volverá a cargar el checklist.
+          const criteria = checklistCriteriaFromAIProposal(proposal)
+           const result = await api<{ item: AuditChecklistItem }>(`/audits/${audit.id}/checklists/${checklist.id}/items`, {
+            method: 'POST',
+            body: JSON.stringify({ description: proposal.question.trim(), criteria, required: true }),
+          })
+          savedIds.add(proposal.id)
+          savedItemIds.add(result.item.id)
+          savedItems.push(result.item)
+        } catch (requestError) {
+          creationError = requestError
+          break
         }
       }
-      onError(findErrorMessage(requestError, savedIds.size > 0 ? 'Algunas propuestas se guardaron, pero otras no.' : 'No se pudieron guardar las propuestas.'))
+      setAIProposals((current) => current.filter((proposal) => !savedIds.has(proposal.id)))
+      rememberContextItems([...savedItemIds])
+      if (activityContext && savedItemIds.size > 0) {
+         savedItems.forEach((item) => appendChecklistItem(checklist.id, item))
+        try {
+          const plan = await linkCreatedChecklistItems(activityContext.activityId, [...savedItemIds])
+          checklistActivityPlanUpdater.current?.(plan)
+          if (creationError) {
+            setChecklistActivityContext((current) => current ? { ...current, createdItemIds: [...new Set([...current.createdItemIds, ...savedItemIds])], linkedItemIds: [...new Set([...current.linkedItemIds, ...savedItemIds])] } : current)
+            setAIError(`Se vincularon ${savedItemIds.size} pregunta(s), pero algunas propuestas no se pudieron crear. ${findErrorMessage(creationError, 'Revisa las propuestas restantes.')}`)
+            onError(findErrorMessage(creationError, 'Algunas propuestas no se pudieron crear.'))
+            return
+          }
+          setChecklistActivityContext(null)
+          checklistActivityPlanUpdater.current = null
+          onNotice(`${savedItemIds.size} pregunta(s) de IA-Checky guardada(s) y vinculada(s) a la actividad.`)
+          return
+        } catch (requestError) {
+          setPendingChecklistLink({ activityId: activityContext.activityId, itemIds: [...savedItemIds] })
+          setChecklistActivityContext((current) => current ? { ...current, createdItemIds: [...new Set([...current.createdItemIds, ...savedItemIds])] } : current)
+          setAIError(`Las preguntas se crearon, pero no se pudieron vincular a la actividad. ${findErrorMessage(requestError, 'Puedes reintentar el vínculo.')}`)
+          return
+        }
+      }
+      if (activityContext && creationError) {
+        const message = findErrorMessage(creationError, 'No se pudieron guardar las preguntas de Checky.')
+        setAIError(message)
+        onError(message)
+        return
+      }
+      await reload()
+      if (creationError) {
+        onError(findErrorMessage(creationError, savedIds.size > 0 ? 'Algunas propuestas se guardaron, pero otras no.' : 'No se pudieron guardar las propuestas.'))
+      } else {
+        onNotice(`${savedIds.size} pregunta(s) de IA-Checky guardada(s).`)
+      }
     } finally {
       setBusy(false)
     }
@@ -983,29 +1027,43 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
   ))
   const selectedAIProposalCount = aiProposals.filter((proposal) => proposal.selected).length
   const allVisibleAIProposalsSelected = visibleAIProposalCards.length > 0 && visibleAIProposalCards.every(({ proposal }) => proposal.selected)
+  const checkyReviewProps = {
+    context: checklistActivityContext?.mode === 'checky' ? checklistActivityContext : undefined,
+    auditTitle: audit.title,
+    proposals: aiProposals,
+    visibleProposalCards: visibleAIProposalCards,
+    aiGenerating,
+    aiError,
+    aiMissingInformation,
+    busy,
+    aiProcessFilter,
+    aiDimensionFilter,
+    aiExpandedProposalIds,
+    selectedAIProposalCount,
+    allVisibleAIProposalsSelected,
+    contextualChecklistItemsCount: contextualChecklistItems.length,
+    linkPending: Boolean(pendingChecklistLink),
+    onDimensionChange: (dimension: AuditChecklistAIDimension | '') => setChecklistActivityContext((current) => current ? { ...current, dimension } : current),
+    onGenerate: () => { void generateChecklistWithAI(checklistActivityContext?.mode === 'checky' ? checklistActivityContext : null) },
+    onProcessFilterChange: setAIProcessFilter,
+    onDimensionFilterChange: setAIDimensionFilter,
+    onSetVisibleSelection: setVisibleAISelection,
+    onUpdateProposal: updateAIProposal,
+    onToggleProposalDetails: toggleAIProposalDetails,
+    onDiscardProposal: (id: string) => { void discardAIProposal(id) },
+    onSave: () => { void saveAIProposals() },
+    onLinkAccepted: () => { void linkContextItems() },
+    onClose: returnToChecklistActivity,
+  }
 
   function setVisibleAISelection(selected: boolean) {
     const visibleIds = new Set(visibleAIProposalCards.map(({ proposal }) => proposal.id))
     setAIProposals((current) => current.map((proposal) => visibleIds.has(proposal.id) ? { ...proposal, selected } : proposal))
   }
 
-  async function removeChecklist(checklist: AuditChecklist) {
-    const confirmed = await askConfirm({ title: 'Eliminar lista', message: `Se eliminará la lista «${checklist.name}» y sus ítems. Esta acción no se puede deshacer.`, confirmLabel: 'Eliminar' })
-    if (!confirmed) return
-    setBusy(true)
-    try {
-      await api(`/audits/${audit.id}/checklists/${checklist.id}`, { method: 'DELETE' })
-      await reload()
-      onNotice('Lista eliminada.')
-    } catch (requestError) {
-      onError(findErrorMessage(requestError, 'No se pudo eliminar la lista.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
   function openNewChecklistItem(checklistId: string) {
     setItemError('')
+    setPendingChecklistLink(null)
     setItemDraft(emptyChecklistItemDraft)
     setItemFor({ checklistId, item: null })
   }
@@ -1013,6 +1071,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
   function openEditChecklistItem(checklistId: string, item: AuditChecklistItem) {
     const context = checklistItemContext(item.criteria)
     setItemError('')
+    setPendingChecklistLink(null)
     setItemDraft({
       description: item.description,
       criteria: context.verification,
@@ -1024,9 +1083,77 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     setItemFor({ checklistId, item })
   }
 
+  function closeChecklistItemModal() {
+    setItemFor(null)
+    setItemError('')
+    setPendingChecklistLink(null)
+    if (checklistActivityContext?.mode === 'manual') {
+      setChecklistActivityContext(null)
+      checklistActivityPlanUpdater.current = null
+    }
+  }
+
+  function appendChecklistItem(checklistId: string, item: AuditChecklistItem) {
+    setAudit((current) => ({
+      ...current,
+      checklists: (current.checklists ?? []).map((checklist) => checklist.id === checklistId
+        ? { ...checklist, items: [...checklist.items, item] }
+        : checklist),
+    }))
+  }
+
+  async function linkCreatedChecklistItems(activityId: string, itemIdsToLink: string[]): Promise<AuditPlan> {
+    const planResult = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan`)
+    const activity = planResult.plan.activities.find((candidate) => candidate.id === activityId)
+    if (!activity) throw new Error('La actividad de origen ya no está disponible en el plan de auditoría.')
+    if (activity.status !== 'IN_PROGRESS') throw new Error('La actividad ya no está en curso; la pregunta se creó, pero no se vinculó.')
+    const existingIds = (activity.resources?.checklistItems ?? []).map((item) => item.id)
+    const itemIds = mergeAuditChecklistActivityItemIds(existingIds, itemIdsToLink)
+    const result = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan/activities/${activity.id}/execution/checklist-items`, {
+      method: 'PUT',
+      body: JSON.stringify({ itemIds }),
+    })
+    return result.plan
+  }
+
+  async function linkCreatedChecklistItem(activityId: string, itemId: string): Promise<AuditPlan> {
+    return linkCreatedChecklistItems(activityId, [itemId])
+  }
+
+  async function retryPendingChecklistLink() {
+    if (!pendingChecklistLink || busy) return
+    setBusy(true)
+    setItemError('')
+    try {
+      const plan = await linkCreatedChecklistItems(pendingChecklistLink.activityId, pendingChecklistLink.itemIds)
+      checklistActivityPlanUpdater.current?.(plan)
+      setPendingChecklistLink(null)
+      const checkyHasRemainingProposals = checklistActivityContext?.mode === 'checky' && aiProposals.length > 0
+      if (checkyHasRemainingProposals) {
+        setChecklistActivityContext((current) => current ? { ...current, linkedItemIds: [...new Set([...current.linkedItemIds, ...pendingChecklistLink.itemIds])] } : current)
+        setAIError('El vínculo se recuperó. Revisa y guarda las propuestas restantes.')
+        onNotice('Las preguntas creadas quedaron vinculadas a la actividad.')
+      } else {
+        setChecklistActivityContext(null)
+        checklistActivityPlanUpdater.current = null
+        setItemFor(null)
+        setItemDraft(emptyChecklistItemDraft)
+        onNotice(checklistActivityContext?.mode === 'checky' ? 'Las preguntas de Checky quedaron vinculadas a la actividad.' : 'La pregunta manual quedó vinculada a la actividad.')
+      }
+    } catch (requestError) {
+      setItemError(findErrorMessage(requestError, 'La pregunta se creó, pero no se pudo vincular a la actividad. Puedes reintentar el vínculo.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
   async function saveItem(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!itemFor || busy) return
+    if (pendingChecklistLink) {
+      await retryPendingChecklistLink()
+      return
+    }
     const description = itemDraft.description.trim()
     const criteria = itemDraft.criteria.trim()
     if (!description) {
@@ -1047,13 +1174,33 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
     setItemError('')
     setBusy(true)
     try {
+      const checklist = itemFor.item ? null : await ensureChecklistContainer()
+      const checklistId = itemFor.item ? itemFor.checklistId : checklist!.id
       const payload = { description, criteria: checklistCriteriaFromDraft({ ...itemDraft, description, criteria }), required: itemDraft.required }
       let createdItemId: string | null = null
       if (itemFor.item) {
-        await api(`/audits/${audit.id}/checklists/${itemFor.checklistId}/items/${itemFor.item.id}`, { method: 'PATCH', body: JSON.stringify(payload) })
+        await api(`/audits/${audit.id}/checklists/${checklistId}/items/${itemFor.item.id}`, { method: 'PATCH', body: JSON.stringify(payload) })
       } else {
-        const result = await api<{ item: AuditChecklistItem }>(`/audits/${audit.id}/checklists/${itemFor.checklistId}/items`, { method: 'POST', body: JSON.stringify(payload) })
+        const result = await api<{ item: AuditChecklistItem }>(`/audits/${audit.id}/checklists/${checklistId}/items`, { method: 'POST', body: JSON.stringify(payload) })
         createdItemId = result.item.id
+        appendChecklistItem(checklistId, result.item)
+        if (checklistActivityContext?.mode === 'manual') {
+          rememberContextItems([result.item.id])
+          try {
+            const plan = await linkCreatedChecklistItem(checklistActivityContext.activityId, result.item.id)
+            checklistActivityPlanUpdater.current?.(plan)
+            checklistActivityPlanUpdater.current = null
+            setChecklistActivityContext(null)
+            setItemFor(null)
+            setItemDraft(emptyChecklistItemDraft)
+            setItemError('')
+            onNotice('Pregunta manual guardada y vinculada a la actividad.')
+          } catch (requestError) {
+            setPendingChecklistLink({ activityId: checklistActivityContext.activityId, itemIds: [result.item.id] })
+            setItemError(`La pregunta se creó, pero no se pudo vincular a la actividad. ${findErrorMessage(requestError, 'Puedes reintentar el vínculo.')}`)
+          }
+          return
+        }
       }
       setItemFor(null)
       setItemDraft(emptyChecklistItemDraft)
@@ -1419,11 +1566,12 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         <div className="quality-detail-heading">
           <div className="quality-detail-title-block">
             <div className="quality-detail-title-meta"><span className="audit-program-code">{audit.code}</span><span className={`badge quality-status ${audit.status.toLowerCase()}`}>{auditStatusLabels[audit.status]}</span></div>
-            <h1>{audit.title}</h1>
+            <h1 id="quality-detail-title">{audit.title}</h1>
             <p className="muted">{audit.scope}</p>
             <div className="quality-detail-context"><span><small>Empresa</small><strong>{companyName ?? 'Empresa actual'}</strong></span><span><small>Proceso</small><strong>{audit.process.code} · {audit.process.name}</strong></span><span><small>Responsable</small><strong>{audit.responsible ? userOptionLabel(audit.responsible) : 'Sin asignar'}</strong></span></div>
           </div>
           <div className="quality-detail-actions">
+            <button type="button" className="button secondary" onClick={() => selectSection('historial')} aria-pressed={displaySection === 'historial'}>Historial</button>
             {canWrite && !terminal && <button type="button" className="button secondary" onClick={onEdit}>Editar auditoría</button>}
           </div>
         </div>
@@ -1434,7 +1582,6 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         <div className="quality-detail-stat"><span className="quality-stat-mark blue">◷</span><span><small>Estado actual</small><strong>{auditStatusLabels[audit.status]}</strong></span></div>
         <div className="quality-detail-stat quality-detail-stat-progress"><span className="quality-stat-mark amber">□</span><span><small>Checklist</small><strong>{checklistPercent}% evaluado</strong><em>{checklistCompleted}/{checklistTotal || '—'} · {checklistPending} pendientes</em><span className="quality-detail-progress" role="progressbar" aria-label="Progreso del checklist" aria-valuemin={0} aria-valuemax={100} aria-valuenow={checklistPercent}><i style={{ width: `${checklistPercent}%` }} /></span></span></div>
         <div className="quality-detail-stat"><span className="quality-stat-mark red">!</span><span><small>Hallazgos abiertos</small><strong>{results.findingsOpen}</strong></span></div>
-        <div className="quality-detail-stat"><span className="quality-stat-mark purple">↗</span><span><small>Acciones CAPA abiertas</small><strong>{openActions}</strong></span></div>
         <div className="quality-detail-stat"><span className="quality-stat-mark purple">↗</span><span><small>Evidencias</small><strong>{evidenceCount} registradas</strong><button type="button" className="text-button" onClick={() => selectEvidenceContext()}>Ver evidencias</button></span></div>
       </div>
 
@@ -1444,31 +1591,14 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         <button type="button" className="button secondary small-button" onClick={() => selectSection(nextStep.section)}>{nextStep.action}</button>
       </section>
 
-      <nav className="audit-stage-route" aria-label="Etapas de la auditoría">
-        {auditStages.map((stage, index) => (
-          <button type="button" key={stage.id} className={`audit-stage-step${activeStage === stage.id ? ' active' : ''}`} aria-current={activeStage === stage.id ? 'step' : undefined} onClick={() => selectSection(stage.defaultSection)}>
-            <span className="audit-stage-marker">{index + 1}</span><span className="audit-stage-copy"><strong>{stage.label}</strong><small>{stageMeta[stage.id]}</small></span>
-          </button>
-        ))}
-        <button type="button" className={`audit-stage-history${activeSection === 'historial' ? ' active' : ''}`} onClick={() => selectSection('historial')}>Historial</button>
+      <nav className="audit-stage-tabs" role="tablist" aria-label="Secciones de la auditoría" onKeyDown={handleTabKeyDown}>
+        {sectionTabs.filter((tab) => enabledSections.has(tab.id)).map((tab) => {
+          const badge = tabBadges[tab.id]
+          return <button key={tab.id} type="button" role="tab" id={`quality-tab-${tab.id}`} data-section={tab.id} aria-selected={displaySection === tab.id} aria-controls={`quality-panel-${tab.id}`} className={`quality-tab${displaySection === tab.id ? ' active' : ''}`} onClick={() => selectSection(tab.id)}>{tab.label}{!!badge && badge > 0 && <span>{badge}</span>}</button>
+        })}
       </nav>
 
-      <div className="audit-stage-tabs" role="tablist" aria-label="Secciones de la auditoría" onKeyDown={handleTabKeyDown}>
-        {auditStages.map((stage) => (
-          <div className={`audit-stage-tab-group${activeStage === stage.id ? ' active' : ''}`} key={stage.id}>
-            <span className="audit-stage-tab-label">{stage.label}</span>
-            <div className="audit-stage-tab-list">
-              {sectionTabs.filter((tab) => stage.sections.includes(tab.id)).map((tab) => {
-                const badge = tabBadges[tab.id]
-                return <button key={tab.id} type="button" role="tab" id={`quality-tab-${tab.id}`} data-section={tab.id} aria-selected={activeSection === tab.id} aria-controls={`quality-panel-${tab.id}`} className={`quality-tab${activeSection === tab.id ? ' active' : ''}`} onClick={() => selectSection(tab.id)}>{tab.label}{!!badge && badge > 0 && <span>{badge}</span>}</button>
-              })}
-            </div>
-          </div>
-        ))}
-        <button type="button" role="tab" id="quality-tab-historial" data-section="historial" aria-selected={activeSection === 'historial'} aria-controls="quality-panel-historial" className={`quality-tab audit-history-tab${activeSection === 'historial' ? ' active' : ''}`} onClick={() => selectSection('historial')}>Historial</button>
-      </div>
-
-      {activeSection === 'resumen' && (
+      {displaySection === 'resumen' && (
         <div role="tabpanel" id="quality-panel-resumen" aria-labelledby="quality-tab-resumen" tabIndex={0} className="quality-tab-panel">
           <section className="panel quality-resume">
             <p className="detail-label">PREPARACIÓN DE LA AUDITORÍA</p>
@@ -1478,7 +1608,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
               <div><small>Estado</small><strong>{auditStatusLabels[audit.status]}</strong></div>
               <div><small>Responsable</small><strong>{audit.responsible ? userOptionLabel(audit.responsible) : 'Sin asignar'}</strong></div>
               <div><small>Auditor líder</small><strong>{audit.leadAuditor?.name ?? 'Sin asignar'}</strong></div>
-              <div><small>Fecha planeada</small><strong>{formatMaybeDate(audit.plannedDate)}</strong></div>
+              <div><small>Periodo planificado</small><strong>{formatAuditPlannedPeriod(audit.plannedDate, audit.plannedEndDate, formatMaybeDate)}</strong></div>
               <div><small>Inicio</small><strong>{formatMaybeDate(audit.startDate)}</strong></div>
               <div><small>Cierre</small><strong>{formatMaybeDate(audit.endDate)}</strong></div>
             </div>
@@ -1638,70 +1768,31 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         </div>
       )}
 
-      {activeSection === 'equipo' && (
+      {displaySection === 'equipo' && (
         <div role="tabpanel" id="quality-panel-equipo" aria-labelledby="quality-tab-equipo" tabIndex={0} className="quality-tab-panel">
-          <AuditTeamSection auditId={audit.id} companyId={audit.companyId} canWrite={canWrite} readOnly={readonly} />
+          <AuditTeamSection auditId={audit.id} companyId={audit.companyId} canWrite={canWrite} readOnly={readonly} onNavigationChanged={() => void refreshNavigationFacts()} />
         </div>
       )}
 
-      {activeSection === 'plan' && (
+      {displaySection === 'plan' && (
         <div role="tabpanel" id="quality-panel-plan" aria-labelledby="quality-tab-plan" tabIndex={0} className="quality-tab-panel">
-            <AuditPlanSection key={`${audit.id}:${planRefreshKey}`} audit={audit} users={users} processes={processes} canWrite={canWrite} readOnly={readonly} onNotice={onNotice} onOpenTeam={() => selectSection('equipo')} onOpenChecklistItem={goToChecklistItem} onCreateChecklistItem={(activity) => openChecklistCreationFromActivity(activity, 'manual')} onRequestChecklistProposals={(activity) => openChecklistCreationFromActivity(activity, 'checky')} onCreateFinding={openFindingCreationFromActivity} onOpenFinding={goToFinding} onCreateEvidence={openEvidenceCreationFromActivity} onOpenEvidence={openOfficialEvidence} />
+          <AuditPlanSection key={`${audit.id}:${planRefreshKey}`} audit={audit} users={users} processes={processes} canWrite={canWrite} currentUserId={currentUserId} readOnly={readonly} onNotice={onNotice} onNavigationChanged={() => void refreshNavigationFacts()} onOpenTeam={() => selectSection('equipo')} onOpenChecklistItem={goToChecklistItem} onCreateChecklistItem={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'manual', onLinked)} onRequestChecklistProposals={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'checky', onLinked)} onCreateFinding={openFindingCreationFromActivity} onOpenFinding={goToFinding} onOpenEvidence={openOfficialEvidence} />
         </div>
       )}
 
-      {activeSection === 'checklist' && (
+      {displaySection === 'checklist' && (
         <div role="tabpanel" id="quality-panel-checklist" aria-labelledby="quality-tab-checklist" tabIndex={0} className="quality-tab-panel">
           <section id="quality-checklists" className="panel quality-checklists">
-            {checklistActivityContext && (
-              <section className="quality-checklist-activity-context" aria-label="Contexto de actividad">
-                <div>
-                  <p className="detail-label">CONTEXTO DE ACTIVIDAD</p>
-                  <h3>{checklistActivityContext.mode === 'checky' ? 'Preguntas solicitadas a Checky' : 'Nueva pregunta para una actividad'}</h3>
-                  <p>Actividad de origen: <strong>{checklistActivityContext.activityTitle}</strong> · <strong>{checklistActivityContext.processLabel ?? 'Actividad general'}</strong></p>
-                  {checklistActivityContext.mode === 'checky' && (
-                    <div className="quality-checklist-context-generator">
-                      <label htmlFor="quality-checklist-context-dimension">Dimensión para Checky <span className="field-optional">Opcional</span>
-                        <select
-                          id="quality-checklist-context-dimension"
-                          value={checklistActivityContext.dimension}
-                          onChange={(event) => setChecklistActivityContext((current) => current ? { ...current, dimension: event.target.value as AuditChecklistAIDimension | '' } : current)}
-                          disabled={busy || aiGenerating || aiProposals.length > 0 || checklistActivityContext.activityStatus !== 'IN_PROGRESS'}
-                        >
-                          <option value="">Todas las dimensiones</option>
-                          {(Object.entries(auditChecklistAIDimensionLabels) as Array<[AuditChecklistAIDimension, string]>).map(([dimension, label]) => <option key={dimension} value={dimension}>{label}</option>)}
-                        </select>
-                      </label>
-                      <button
-                        type="button"
-                        className="button secondary small-button"
-                        onClick={() => void generateChecklistWithAI(checklistActivityContext)}
-                        disabled={busy || aiGenerating || checklistActivityContext.activityStatus !== 'IN_PROGRESS'}
-                        aria-busy={aiGenerating}
-                      >
-                        {aiGenerating ? 'Preparando sugerencias…' : 'Solicitar preguntas a Checky'}
-                      </button>
-                    </div>
-                  )}
-                  {checklistActivityContext.mode === 'checky' && <p>Dimensión enviada: <strong>{checklistActivityContext.dimension ? auditChecklistAIDimensionLabels[checklistActivityContext.dimension] : 'Todas las dimensiones'}</strong></p>}
-                  {contextualChecklistItems.length > 0 && <p>{contextualChecklistItems.length} pregunta(s) creada(s) en el checklist oficial.</p>}
-                  {checklistActivityContext.mode === 'checky' && contextualChecklistItems.length === 0 && <p>Revisa y acepta las propuestas; no se incorporarán hasta que las guardes explícitamente.</p>}
-                </div>
-                <div className="quality-checklist-activity-actions">
-                  {contextualChecklistPendingIds.length > 0 && checklistActivityContext.activityStatus === 'IN_PROGRESS' && !readonly && <button type="button" className="button secondary small-button" onClick={() => void linkContextItems()} disabled={busy}>Vincular preguntas aceptadas</button>}
-                  {checklistActivityContext.createdItemIds.length > 0 && contextualChecklistPendingIds.length === 0 && <span className="quality-checklist-activity-linked">Preguntas vinculadas a la actividad</span>}
-                  <button type="button" className="text-button" onClick={returnToChecklistActivity}>Volver a la actividad</button>
-                </div>
-              </section>
-            )}
+            {checklistActivityContext?.mode === 'checky' && <ChecklistCheckyReview {...checkyReviewProps} autoLink={false} />}
             <div className="panel-heading">
               <div>
-                <p className="detail-label">LISTAS DE VERIFICACIÓN</p>
+                <p className="detail-label">PREGUNTAS DE VERIFICACIÓN</p>
                 <h2>Checklist</h2>
               </div>
-              {checklistTotal > 0 && (
-                <div className="quality-section-progress"><strong>{checklistPercent}%</strong><span>{checklistCompleted}/{checklistTotal} evaluados</span></div>
-              )}
+              <div className="quality-checklist-heading-actions">
+                {checklistTotal > 0 && <div className="quality-section-progress"><strong>{checklistPercent}%</strong><span>{checklistCompleted}/{checklistTotal} evaluados</span></div>}
+                {!readonly && <button type="button" className="button secondary small-button" onClick={() => openNewChecklistItem(audit.checklists?.[0]?.id ?? '')}>Añadir pregunta manual</button>}
+              </div>
             </div>
             {!checklistActivityContext && aiProposals.length === 0 && (
               <section className="quality-checky-entry checky-context-header" aria-labelledby="quality-checky-entry-title">
@@ -1732,143 +1823,16 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
             {!readonly && audit.status !== 'IN_PROGRESS' && (
               <p className="quality-attention-note" role="status">La auditoría está planificada: puedes preparar el checklist, pero las respuestas se habilitan al iniciar la ejecución.</p>
             )}
-            {!readonly && (
-              <form onSubmit={saveChecklist} className="quality-inline-form">
-                <input value={checklistDraft.name} onChange={(event) => setChecklistDraft({ name: event.target.value })} placeholder="Nombre de la lista" minLength={1} maxLength={160} required />
-                <button type="submit" className="button secondary" disabled={busy}>Añadir lista</button>
-              </form>
-            )}
-            {aiError && <p className="form-error" role="alert">{aiError}</p>}
-            {aiMissingInformation.length > 0 && (
-              <div className="quality-attention-note" role="status">
-                <strong>Documentación incompleta:</strong> {aiMissingInformation.join(' ')}
-              </div>
-            )}
-            {aiProposals.length > 0 && (
-              <section className="quality-ai-review" aria-labelledby="quality-ai-review-title">
-                  <header className="quality-ai-review-head checky-context-header">
-                    <div className="quality-ai-avatar-frame checky-context-avatar"><img src={checkyImage} alt="IA-Checky" /></div>
-                    <div className="quality-ai-review-identity">
-                      <p className="detail-label">ASISTENCIA CONTEXTUAL · REVISIÓN HUMANA</p>
-                      <h3 id="quality-ai-review-title">IA-Checky</h3>
-                      <p className="quality-ai-review-role">Tu consultor experto en auditorías y gestión por procesos</p>
-                      <p className="quality-ai-review-welcome">Preparé estas preguntas para <strong>{audit.title}</strong>. Revisa cada propuesta y conserva solo las que tengan sentido para tu auditoría.</p>
-                  </div>
-                  <div className="quality-ai-review-count" aria-label={`${aiProposals.length} preguntas generadas`}>
-                    <strong>{aiProposals.length}</strong>
-                    <span>preguntas generadas</span>
-                  </div>
-                </header>
-
-                <div className="quality-ai-review-toolbar">
-                  <div className="quality-ai-review-filters" aria-label="Filtros de propuestas">
-                    <label>Proceso
-                      <select value={aiProcessFilter} onChange={(event) => setAIProcessFilter(event.target.value as AuditChecklistAIProcessFilter)} disabled={busy}>
-                        <option value="ALL">Todos los procesos</option>
-                        <option value="STRATEGIC">Estratégico</option>
-                        <option value="MISSIONAL">Misional</option>
-                        <option value="SUPPORT">Apoyo</option>
-                      </select>
-                    </label>
-                    <label>Dimensión
-                      <select value={aiDimensionFilter} onChange={(event) => setAIDimensionFilter(event.target.value as AuditChecklistAIProposal['dimension'] | 'ALL')} disabled={busy}>
-                        <option value="ALL">Todas las dimensiones</option>
-                        {(Object.keys(auditChecklistAIDimensionLabels) as AuditChecklistAIProposal['dimension'][]).map((dimension) => <option key={dimension} value={dimension}>{auditChecklistAIDimensionLabels[dimension]}</option>)}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="quality-ai-review-selection-cluster" aria-label="Acciones de selección">
-                    <div className="quality-ai-review-selection" aria-live="polite">
-                      <strong>{selectedAIProposalCount} de {aiProposals.length}</strong> seleccionadas
-                      <span>{visibleAIProposalCards.length} visibles</span>
-                    </div>
-                    <div className="quality-ai-review-bulk-actions">
-                      <button type="button" className="text-button" onClick={() => setVisibleAISelection(true)} disabled={busy || visibleAIProposalCards.length === 0 || allVisibleAIProposalsSelected}>Seleccionar visibles</button>
-                      <button type="button" className="text-button" onClick={() => setVisibleAISelection(false)} disabled={busy || visibleAIProposalCards.length === 0 || !visibleAIProposalCards.some(({ proposal }) => proposal.selected)}>Desmarcar visibles</button>
-                    </div>
-                  </div>
-                </div>
-
-                <div className="quality-ai-review-savebar">
-                  <label>Lista de destino
-                    <select value={aiChecklistId} onChange={(event) => setAIChecklistId(event.target.value)} disabled={busy}>
-                      <option value="">Selecciona una lista</option>
-                      {(audit.checklists ?? []).map((checklist) => <option key={checklist.id} value={checklist.id}>{checklist.name}</option>)}
-                    </select>
-                  </label>
-                  <button type="button" className="button primary" onClick={() => void saveAIProposals()} disabled={busy || aiGenerating || !aiChecklistId || selectedAIProposalCount === 0} aria-busy={busy}>
-                    {busy ? 'Guardando…' : <>Guardar seleccionadas <span aria-hidden="true">→</span></>}
-                  </button>
-                </div>
-
-                {visibleAIProposalCards.length === 0 ? (
-                  <div className="quality-ai-review-empty" role="status">
-                    <span aria-hidden="true">⌕</span>
-                    <strong>No hay propuestas con estos filtros</strong>
-                    <p>Prueba otra combinación de proceso o dimensión. Tus ediciones y selecciones se conservan.</p>
-                  </div>
-                ) : (
-                  <div className="quality-ai-proposal-grid">
-                    {visibleAIProposalCards.map(({ proposal, context }, index) => {
-                      const expanded = aiExpandedProposalIds.has(proposal.id)
-                      return (
-                        <article key={proposal.id} className={`quality-ai-proposal-card${proposal.selected ? ' is-selected' : ''}`}>
-                          <div className="quality-ai-proposal-card-top">
-                            <label className="quality-ai-proposal-select">
-                              <input type="checkbox" checked={proposal.selected} onChange={(event) => updateAIProposal(proposal.id, { selected: event.target.checked })} disabled={busy} />
-                              <span>Incluir propuesta</span>
-                            </label>
-                            <span className={`quality-ai-dimension quality-ai-dimension-${proposal.dimension.toLowerCase()}`}>{auditChecklistAIDimensionLabels[proposal.dimension]}</span>
-                            <button type="button" className="text-button danger" onClick={() => void discardAIProposal(proposal.id)} disabled={busy}>Descartar</button>
-                          </div>
-                          <div className="quality-ai-question-field">
-                            <span className="quality-ai-card-kicker">Pregunta {index + 1}</span>
-                            <textarea aria-label={`Pregunta propuesta ${index + 1}`} value={proposal.question} onChange={(event) => updateAIProposal(proposal.id, { question: event.target.value })} rows={3} maxLength={2000} disabled={busy} />
-                          </div>
-                          <div className="quality-ai-proposal-context">
-                            <div><span>Proceso</span><strong>{context.process ?? 'No identificado en la fuente'}</strong></div>
-                            <div><span>{context.procedure ? 'Procedimiento' : 'Origen documental'}</span><strong>{context.procedure ?? `${context.sourceTypeLabel} · ${context.source}`}</strong></div>
-                          </div>
-                          <button type="button" className="quality-ai-details-toggle" aria-expanded={expanded} aria-controls={`quality-ai-details-${proposal.id}`} onClick={() => toggleAIProposalDetails(proposal.id)}>
-                            <span>{expanded ? 'Ocultar evidencia y fuente' : 'Ver evidencia y fuente'}</span><span aria-hidden="true">{expanded ? '−' : '+'}</span>
-                          </button>
-                          {expanded && (
-                            <div id={`quality-ai-details-${proposal.id}`} className="quality-ai-proposal-details">
-                              <label>Evidencia esperada
-                                <textarea value={proposal.expectedEvidence} onChange={(event) => updateAIProposal(proposal.id, { expectedEvidence: event.target.value })} rows={3} maxLength={1600} disabled={busy} />
-                              </label>
-                              <label>Fuente documental
-                                <input value={proposal.source} onChange={(event) => updateAIProposal(proposal.id, { source: event.target.value })} maxLength={240} disabled={busy} />
-                              </label>
-                            </div>
-                          )}
-                        </article>
-                      )
-                    })}
-                  </div>
-                )}
-              </section>
-            )}
-            {(audit.checklists ?? []).length === 0 ? (
-              <p className="muted">Sin listas de verificación todavía.</p>
+            {!checklistActivityContext && (aiError || aiMissingInformation.length > 0 || aiProposals.length > 0) && <ChecklistCheckyReview {...checkyReviewProps} />}
+            {allChecklistItems.length === 0 ? (
+              <div className="quality-checklist-empty" role="status"><strong>Aún no hay preguntas</strong><p>Añade una pregunta manual o solicita propuestas a Checky para preparar la auditoría.</p></div>
+            ) : filteredChecklistItems.length === 0 ? (
+              <p className="muted">No hay preguntas con estos filtros.</p>
             ) : (
-               filteredChecklists.map(({ checklist, items }) => (
-                <div key={checklist.id} className="quality-checklist">
-                  <div className="quality-checklist-header">
-                    <h3>{checklist.name}</h3>
-                    {!readonly && (
-                      <div className="quality-checklist-actions">
-                        <button type="button" className="button secondary small-button" onClick={() => openNewChecklistItem(checklist.id)}>Nueva pregunta</button>
-                        <button type="button" className="text-button danger" onClick={() => void removeChecklist(checklist)}>Eliminar</button>
-                      </div>
-                    )}
-                  </div>
-                   {items.length === 0 ? (
-                     <p className="muted">{checklist.items.length === 0 ? 'Sin ítems.' : 'No hay preguntas con estos filtros.'}</p>
-                   ) : (
-                     <div className="quality-items">
-                       {items.map((item) => {
-                        const context = checklistItemContext(item.criteria)
+                <div className="quality-items">
+                  {filteredChecklistItems.map((item) => {
+                    const checklistId = item.checklistId
+                         const context = checklistItemContext(item.criteria)
                         const editingResponse = responseEditorFor === item.id
                         const cardClasses = [
                           'quality-item-card',
@@ -1876,7 +1840,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
                           item.required && item.result === 'PENDING' ? 'is-required-pending' : '',
                           highlightItemId === item.id ? 'is-highlight' : '',
                         ].filter(Boolean).join(' ')
-                        return (
+                         return (
                           <article key={item.id} id={`quality-item-${item.id}`} className={cardClasses}>
                             <div className="quality-item-card-header">
                               <div className="quality-item-question">
@@ -1888,8 +1852,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
                               </div>
                               <div className="quality-item-response">
                                 <span className="quality-item-label">Respuesta seleccionada</span>
-                                {editingResponse ? (
-                                  <select className="quality-item-result-select" value={item.result} onChange={(event) => void updateItemResult(checklist.id, item, event.target.value as typeof checklistResults[number], item.observations ?? '')} aria-label={`Resultado de ${item.description.slice(0, 40)}`}>
+                                 {editingResponse ? (
+                                   <select className="quality-item-result-select" value={item.result} onChange={(event) => void updateItemResult(checklistId, item, event.target.value as typeof checklistResults[number], item.observations ?? '')} aria-label={`Resultado de ${item.description.slice(0, 40)}`}>
                                     {checklistResults.map((result) => <option key={result} value={result}>{checklistResultLabels[result]}</option>)}
                                   </select>
                                 ) : (
@@ -1906,7 +1870,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
                               <div className="quality-item-observation-heading">
                                 <span className="quality-item-label">Observación</span>
                                 {!checklistResponseReadonly && !observationsFor && (
-                                  <button type="button" className="quality-item-subtle-button" onClick={() => { setObservationsFor({ checklistId: checklist.id, itemId: item.id }); setObservationsDraft(item.observations ?? '') }}>
+                                   <button type="button" className="quality-item-subtle-button" onClick={() => { setObservationsFor({ checklistId, itemId: item.id }); setObservationsDraft(item.observations ?? '') }}>
                                     {item.observations ? 'Editar observación' : 'Añadir observación'}
                                   </button>
                                 )}
@@ -1931,72 +1895,27 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
                               )}
                               {!readonly && (
                                 <>
-                                  <button type="button" className="button secondary small-button quality-item-action" onClick={() => openEditChecklistItem(checklist.id, item)}>
+                                   <button type="button" className="button secondary small-button quality-item-action" onClick={() => openEditChecklistItem(checklistId, item)}>
                                     <span className="quality-item-action-icon" aria-hidden="true">✎</span>Editar pregunta
                                   </button>
                                   <button type="button" className="button primary small-button quality-item-action" onClick={() => startFinding(item.id)}>
                                     <span className="quality-item-action-icon" aria-hidden="true">△</span>Gestionar hallazgo
                                   </button>
-                                  <button type="button" className="quality-item-delete" aria-label={`Eliminar pregunta ${item.description.slice(0, 40)}`} onClick={() => void removeItem(checklist.id, item)}>×</button>
+                                   <button type="button" className="quality-item-delete" aria-label={`Eliminar pregunta ${item.description.slice(0, 40)}`} onClick={() => void removeItem(checklistId, item)}>×</button>
                                 </>
                               )}
                             </div>
                           </article>
                         )
-                      })}
-                    </div>
-                  )}
+                  })}
                 </div>
-              ))
             )}
           </section>
 
-          {itemFor && (
-            <div className="drawer-backdrop centered-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) { setItemFor(null); setItemError('') } }}>
-              <form className="drawer centered-modal company-modal checklist-item-modal" onSubmit={saveItem} noValidate role="dialog" aria-modal="true" aria-labelledby="checklist-item-modal-title" aria-describedby={itemError ? 'checklist-item-error' : undefined}>
-                <div className="company-modal-header">
-                  <div className="company-modal-icon checklist-item-modal-icon">?</div>
-                  <div className="company-modal-title">
-                    <p className="eyebrow">{itemFor.item ? 'EDITAR PREGUNTA' : 'NUEVA PREGUNTA'}</p>
-                    <h2 id="checklist-item-modal-title">{itemFor.item ? 'Editar pregunta de verificación' : 'Crear pregunta manual'}</h2>
-                    <p className="company-modal-subtitle">Redacta una pregunta clara para esta lista. La respuesta quedará disponible cuando la auditoría esté en curso.</p>
-                  </div>
-                  <button type="button" className="icon-button" aria-label="Cerrar" onClick={() => { setItemFor(null); setItemError('') }}>×</button>
-                </div>
-                {itemError && <p id="checklist-item-error" className="form-error" role="alert">{itemError}</p>}
-                <label>Pregunta de verificación
-                  <textarea value={itemDraft.description} onChange={(event) => { setItemError(''); setItemDraft((current) => ({ ...current, description: event.target.value })) }} placeholder="¿Qué debe comprobar el auditor?" minLength={1} maxLength={2000} rows={3} required autoFocus />
-                </label>
-                <label>Criterio de verificación
-                  <textarea value={itemDraft.criteria} onChange={(event) => { setItemError(''); setItemDraft((current) => ({ ...current, criteria: event.target.value })) }} placeholder="Describe qué debe cumplirse o revisarse." minLength={1} maxLength={2000} rows={3} required />
-                </label>
-                <div className="form-grid checklist-item-context-fields">
-                  <label>Fuente documental <span className="field-optional">Opcional</span>
-                    <input value={itemDraft.source} onChange={(event) => setItemDraft((current) => ({ ...current, source: event.target.value }))} placeholder="Manual, procedimiento o registro" maxLength={240} />
-                  </label>
-                  <label>Dimensión <span className="field-optional">Opcional</span>
-                    <select value={itemDraft.dimension} onChange={(event) => setItemDraft((current) => ({ ...current, dimension: event.target.value as ChecklistItemDraft['dimension'] }))}>
-                      <option value="">Sin especificar</option>
-                      {(Object.entries(auditChecklistAIDimensionLabels) as Array<[AuditChecklistAIDimension, string]>).map(([dimension, label]) => <option key={dimension} value={dimension}>{label}</option>)}
-                    </select>
-                  </label>
-                </div>
-                <div className="checklist-item-origin-note">
-                  <span className="checklist-item-origin-mark" aria-hidden="true">{itemDraft.origin === 'CHECKY' ? '✦' : '✎'}</span>
-                  <span><strong>Origen: {itemDraft.origin === 'CHECKY' ? 'CHECKY' : 'MANUAL'}</strong><small>{itemDraft.origin === 'CHECKY' ? 'Se conserva el origen de la sugerencia asistida.' : 'Pregunta redactada por el equipo auditor.'}</small></span>
-                </div>
-                <label className="checklist-item-required-toggle"><input type="checkbox" checked={itemDraft.required} onChange={(event) => setItemDraft((current) => ({ ...current, required: event.target.checked }))} /><span><strong>Pregunta obligatoria</strong><small>Bloquea el cierre hasta que tenga una respuesta.</small></span></label>
-                <div className="drawer-actions">
-                  <button type="button" className="button secondary" onClick={() => { setItemFor(null); setItemError('') }}>Cancelar</button>
-                  <button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : itemFor.item ? 'Guardar cambios' : 'Crear pregunta'}</button>
-                </div>
-              </form>
-            </div>
-          )}
         </div>
       )}
 
-      {activeSection === 'hallazgos' && (
+      {displaySection === 'hallazgos' && (
         <div role="tabpanel" id="quality-panel-hallazgos" aria-labelledby="quality-tab-hallazgos" tabIndex={0} className="quality-tab-panel">
           {findingActivityContext && (
             <section className="quality-finding-activity-context" aria-label="Contexto de actividad">
@@ -2193,8 +2112,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         </div>
       )}
 
-      {activeSection === 'evidencias' && (
-        <div role="tabpanel" id="quality-panel-evidencias" aria-labelledby="quality-tab-evidencias" tabIndex={0} className="quality-tab-panel">
+      {displaySection === 'evidencias' && (
+        <div role="tabpanel" id="quality-panel-evidencias" aria-labelledby="quality-detail-title" tabIndex={0} className="quality-tab-panel">
           {evidenceActivityContext && (
             <section className="quality-evidence-activity-context" aria-label="Contexto de actividad">
               <div className="quality-evidence-activity-context-copy">
@@ -2392,8 +2311,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         </div>
       )}
 
-      {activeSection === 'acciones' && (
-        <div role="tabpanel" id="quality-panel-acciones" aria-labelledby="quality-tab-acciones" tabIndex={0} className="quality-tab-panel">
+      {displaySection === 'acciones' && (
+        <div role="tabpanel" id="quality-panel-acciones" aria-labelledby="quality-detail-title" tabIndex={0} className="quality-tab-panel">
           <section id="quality-actions" className="panel quality-actions-section">
             <div className="panel-heading">
               <div>
@@ -2530,19 +2449,19 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
         </div>
       )}
 
-      {activeSection === 'informe' && (
+      {displaySection === 'informe' && (
         <div role="tabpanel" id="quality-panel-informe" aria-labelledby="quality-tab-informe" tabIndex={0} className="quality-tab-panel">
           <AuditReportPanel auditId={audit.id} canWrite={canWrite} onError={onError} onNotice={onNotice} />
         </div>
       )}
 
-      {activeSection === 'seguimiento' && (
-        <div role="tabpanel" id="quality-panel-seguimiento" aria-labelledby="quality-tab-seguimiento" tabIndex={0} className="quality-tab-panel">
+      {displaySection === 'seguimiento' && (
+        <div role="tabpanel" id="quality-panel-seguimiento" aria-labelledby="quality-detail-title" tabIndex={0} className="quality-tab-panel">
           <AuditFollowUpPanel audit={audit} users={activeCompanyUsers} canWrite={canWrite} onChanged={reload} onError={onError} onNotice={onNotice} />
         </div>
       )}
 
-      {activeSection === 'historial' && (
+      {displaySection === 'historial' && (
         <div role="tabpanel" id="quality-panel-historial" aria-labelledby="quality-tab-historial" tabIndex={0} className="quality-tab-panel">
           <section id="quality-history" className="panel risk-history-section" aria-label="Historial de la auditoría">
             <div className="panel-heading risk-history-heading">
@@ -2615,6 +2534,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, on
           </section>
         </div>
       )}
+      {displaySection === 'plan' && checklistActivityContext?.mode === 'checky' && <ChecklistCheckyModal {...checkyReviewProps} context={checklistActivityContext} onClose={closeCheckyActivityModal} />}
+      {itemFor && <ChecklistItemModal itemFor={itemFor} itemDraft={itemDraft} itemError={itemError} busy={busy} linkPending={Boolean(pendingChecklistLink)} onChange={(draft) => { setItemError(''); setItemDraft(draft) }} onSubmit={(event) => void saveItem(event)} onClose={closeChecklistItemModal} />}
       {dossierFinding && (
         <FindingDossier
           key={dossierFinding.id}

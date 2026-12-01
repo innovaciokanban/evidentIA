@@ -82,6 +82,9 @@ describe('AuditTeam frontend', () => {
     expect(markup).toContain('Mitigado no equivale a sin conflicto')
     expect(markup).toContain('Consultoría anterior.')
     expect(markup).toContain('Revisión independiente.')
+    expect(markup).not.toContain('Declaración o evaluación')
+    expect(markup).toContain('Descripción del conflicto')
+    expect(markup).toContain('Medidas de mitigación')
     expect(markup).toContain('Guardar evaluación')
   })
 

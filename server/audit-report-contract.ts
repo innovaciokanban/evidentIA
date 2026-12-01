@@ -56,7 +56,7 @@ export const auditReportSnapshotSchema = z.object({
     objectives: nullableText,
     scope: z.string(),
     criteria: z.string(),
-    dates: z.object({ plannedDate: nullableText, startDate: nullableText }).strict(),
+    dates: z.object({ plannedDate: nullableText, plannedEndDate: nullableText.optional(), startDate: nullableText }).strict(),
     team: z.array(z.object({
       id: z.string(),
       auditorId: z.string(),

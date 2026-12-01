@@ -1,8 +1,9 @@
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AuditPlanActivityDraft, } from './audit-plan.model'
-import type { AuditPlanActivityAuditor, AuditTeamMember } from '../../types'
+import type { AuditPlanActivity, AuditPlanActivityAuditor, AuditTeamMember, Process } from '../../types'
 import { ActivityAuditorSummary, ActivityEditorWithAuditors } from './AuditPlanActivityAssignment'
+import { ActivityCard } from './AuditPlanSection'
 
 const noop = () => {}
 
@@ -13,8 +14,12 @@ const draft: AuditPlanActivityDraft = {
   scheduledStart: '2026-11-21T09:00',
   scheduledEnd: '2026-11-21T10:00',
   location: '',
+  locationMode: '',
+  locationDetails: '',
+  locationOtherDescription: '',
   responsibleId: '',
   processId: '',
+  otherProcess: '',
   auditorIds: ['member-1'],
   notes: '',
 }
@@ -44,5 +49,38 @@ describe('AuditPlanActivityAssignment frontend', () => {
     expect(markup).toContain('Auditores')
     expect(markup).toContain('Ana Auditora')
     expect(markup).toContain('Líder')
+  })
+
+  it('offers custom process and modality fields in both editor states', () => {
+    const markup = renderToStaticMarkup(<ActivityEditorWithAuditors draft={{ ...draft, processId: '__OTHER__', locationMode: 'OTHER' }} users={[]} processes={[{ id: 'process-1', name: 'Compras', code: 'COM-01', companyId: 'company-1' } as Process]} members={[]} saving={false} error="" editing onChange={noop} onSubmit={noop} onClose={noop} />)
+    expect(markup).toContain('Actividad general')
+    expect(markup).toContain('Compras')
+    expect(markup).toContain('>Otro</option>')
+    expect(markup).toContain('Presencial')
+    expect(markup).toContain('Virtual')
+    expect(markup).toContain('Híbrida')
+    expect(markup).toContain('Especifica el proceso vinculado')
+    expect(markup).toContain('Describe la modalidad')
+    expect(markup).toContain('Ubicación o enlace')
+  })
+
+  it('hides the custom process marker from the activity card', () => {
+    const activity = {
+      id: 'activity-1',
+      type: 'INTERVIEW',
+      title: 'Entrevista de proceso',
+      description: null,
+      scheduledStart: '2026-11-21T09:00:00.000Z',
+      scheduledEnd: '2026-11-21T10:00:00.000Z',
+      location: null,
+      status: 'PLANNED',
+      responsible: null,
+      process: null,
+      notes: '[EVIDENTIA:PROCESO_NO_CATALOGADO] Gestión documental\nNota visible',
+    } as AuditPlanActivity
+    const markup = renderToStaticMarkup(<ActivityCard activity={activity} canEdit={false} busy={false} onEdit={noop} onRemove={noop} />)
+    expect(markup).toContain('Gestión documental')
+    expect(markup).toContain('Nota visible')
+    expect(markup).not.toContain('[EVIDENTIA:PROCESO_NO_CATALOGADO]')
   })
 })

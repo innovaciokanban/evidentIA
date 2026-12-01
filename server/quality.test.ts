@@ -12,6 +12,7 @@ import type { PrismaClient, Role } from '@prisma/client'
 import { createApp } from './app.js'
 import type { AIService } from './ai-service.js'
 import { AIServiceError } from './ai-service.js'
+import { auditReportSourceFingerprint } from './audit-report.service.js'
 import { evidenceDirectory } from './evidence-storage.js'
 import { createLocalEvidenceStorage, type EvidenceStorage } from './evidence-provider.js'
 
@@ -31,6 +32,8 @@ const createPayload = {
   processId,
   scope: 'Procesos comerciales.',
   criteria: 'Manual de calidad v2.',
+  plannedDate: '2026-02-01',
+  plannedEndDate: '2026-02-05',
   leadAuditorId: admin.id,
   responsibleId: admin.id,
 }
@@ -70,6 +73,14 @@ type AnyWhere = {
   OR?: Array<{ code?: { contains?: string }; title?: { contains?: string } }>
 }
 
+type ChecklistContextProbe = {
+  activity: unknown
+  processes: Array<{ id: string; sipoc: unknown[]; risks: unknown[] }>
+  procedures: Array<{ id: string }>
+  sources: unknown[]
+  existingQuestions?: string[]
+}
+
 function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) {
   const users = [admin, companyUser, foreignAdmin]
   const passwordHash = bcrypt.hashSync('Password123!', 4)
@@ -104,6 +115,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
   const storedEfficacyEvidenceLinks: Array<Record<string, unknown>> = []
   const storedEfficacyEvidenceFileLinks: Array<Record<string, unknown>> = []
   const storedAuditCheckySuggestions: Array<Record<string, unknown>> = []
+  const storedAuditFollowUps: Array<Record<string, unknown>> = []
   let auditSeq = 0
   let findingSeq = 0
   let evidenceSeq = 0
@@ -129,13 +141,20 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
 
   const userView = (id: unknown) => {
     const user = users.find((item) => item.id === id)
-    return user ? { id: user.id, name: user.name } : null
+     return user ? { id: user.id, name: user.name, isActive: true } : null
   }
   const findingView = (finding: Record<string, unknown>) => ({
     ...finding,
     responsible: userView(finding.responsibleId),
     verifiedBy: userView(finding.verifiedById),
     efficacyVerifiedBy: userView(finding.efficacyVerifiedById),
+    item: finding.itemId ? storedItems.find((item) => item.id === finding.itemId) ?? null : null,
+    process: finding.processId === processId ? { id: processId, code: process.code, name: process.name } : null,
+    procedure: finding.procedureId === procedureId ? { id: procedureId, code: procedure.code, name: procedure.name } : null,
+    evidences: storedEvidences.filter((evidence) => evidence.findingId === finding.id),
+    evidenceFiles: storedFiles.filter((file) => file.findingId === finding.id).map((file) => ({ ...file, reportVersion: null })),
+    actions: storedActions.filter((action) => action.findingId === finding.id).map((action) => actionView(action)),
+       efficacyEvaluations: storedEfficacyEvaluations.filter((evaluation) => evaluation.findingId === finding.id).map(efficacyEvaluationView),
   })
   const checklistView = (checklist: Record<string, unknown>) => ({
     ...checklist,
@@ -146,7 +165,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
   const actionView = (action: Record<string, unknown>, include?: { acceptanceCriteria?: { where?: { type?: string } } }) => ({
     ...action,
     responsible: userView(action.responsibleId),
-    progress: storedProgress
+      progress: storedProgress
       .filter((entry) => entry.actionId === action.id)
       .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))),
     acceptanceCriteria: storedAcceptanceCriteria
@@ -197,15 +216,31 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
   const auditView = (audit: Record<string, unknown>) => ({
     ...audit,
     process: { id: processId, companyId: process.companyId, name: process.name, code: process.code, company: { id: process.companyId, driveFolderId: null } },
+    teamMembers: [],
+    relatedProcesses: storedAuditProcesses.filter((link) => link.auditId === audit.id).map((link) => ({ ...link, process: { id: process.id, code: process.code, name: process.name } })),
+    procedures: storedAuditProcedures.filter((link) => link.auditId === audit.id).map((link) => ({ ...link, procedure: { ...procedure } })),
+    plan: (() => {
+      const plan = storedAuditPlans.find((candidate) => candidate.auditId === audit.id)
+      if (!plan) return null
+      return {
+        ...plan,
+        activities: storedAuditActivities.filter((activity) => activity.auditPlanId === plan.id).map((activity) => ({
+          ...activity,
+          scheduledStart: activity.scheduledStart instanceof Date ? activity.scheduledStart : new Date('2026-01-01T09:00:00.000Z'),
+          scheduledEnd: activity.scheduledEnd instanceof Date ? activity.scheduledEnd : new Date('2026-01-01T10:00:00.000Z'),
+        })),
+      }
+    })(),
     leadAuditor: userView(audit.leadAuditorId),
     responsible: userView(audit.responsibleId),
     findings: storedFindings
       .filter((item) => item.auditId === audit.id)
       .map((finding) => ({
         ...findingView(finding),
-        actions: storedActions.filter((action) => action.findingId === finding.id).map(actionView),
+         actions: storedActions.filter((action) => action.findingId === finding.id).map((action) => actionView(action)),
       })),
     evidences: storedEvidences.filter((item) => item.auditId === audit.id),
+    evidenceFiles: storedFiles.filter((item) => item.auditId === audit.id),
     checklists: storedChecklists.filter((item) => item.auditId === audit.id).map(checklistView),
   })
 
@@ -346,6 +381,9 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         const user = where.email ? users.find((item) => item.email === where.email) : users.find((item) => item.id === where.id)
         return user ? { ...user, passwordHash } : null
       }),
+      findMany: vi.fn(async ({ where }: { where?: { id?: { in?: string[] }; isActive?: boolean } } = {}) => users
+        .filter((user) => (!where?.id?.in || where.id.in.includes(user.id)) && (where?.isActive !== true || user.id !== ''))
+        .map((user) => ({ id: user.id }))),
     },
     session: {
       create: vi.fn(async () => { sessionActive = true; return { id: 'session-q', expiresAt: new Date(Date.now() + 86400000) } }),
@@ -401,9 +439,16 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         const found = storedAudits.find((audit) => auditMatches(audit, where))
         return found ? auditView(found) : null
       }),
-      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+      findUnique: vi.fn(async ({ where, include }: { where: { id: string }; include?: Record<string, unknown> }) => {
         const found = storedAudits.find((audit) => audit.id === where.id)
-        return found ? auditView(found) : null
+        if (!found) return null
+        const view = auditView(found)
+        if (!include?.relatedProcesses) return view
+        return {
+          ...view,
+          process: { id: process.id, code: process.code, name: process.name },
+          relatedProcesses: view.relatedProcesses.map((link) => ({ ...link, process: { id: process.id, code: process.code, name: process.name } })),
+        }
       }),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         auditSeq += 1
@@ -435,6 +480,39 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         const index = storedAudits.findIndex((item) => item.id === where.id)
         if (index >= 0) storedAudits.splice(index, 1)
         return { id: where.id }
+      }),
+    },
+    auditReport: {
+      findUnique: vi.fn(async ({ where }: { where: { auditId: string } }) => {
+        const audit = storedAudits.find((item) => item.id === where.auditId)
+        if (!audit) return null
+        return {
+          status: 'APPROVED',
+          approvedVersion: {
+            snapshot: { sourceFingerprint: await auditReportSourceFingerprint(db as unknown as PrismaClient, audit.id as string) },
+            pdfEvidenceFile: { storageState: 'READY' },
+          },
+        }
+      }),
+    },
+    auditReportVersion: {
+      findUnique: vi.fn(async () => null),
+    },
+    auditTeamMember: {
+      count: vi.fn(async () => 0),
+    },
+    auditFollowUp: {
+      findUnique: vi.fn(async ({ where }: { where: { auditId: string } }) => storedAuditFollowUps.find((followUp) => followUp.auditId === where.auditId) ?? null),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const followUp = { id: `cmfollowup${String(storedAuditFollowUps.length + 1).padStart(19, '0')}`, status: 'ENABLED', ...data }
+        storedAuditFollowUps.push(followUp)
+        return followUp
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const followUp = storedAuditFollowUps.find((row) => row.id === where.id)
+        if (!followUp) throw new Error('Follow-up not found')
+        Object.assign(followUp, data)
+        return followUp
       }),
     },
     auditFinding: {
@@ -618,7 +696,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         criterionSeq += 1
         const criterion = { id: `cmcriterion${String(criterionSeq).padStart(18, '0')}`, isMet: false, required: true, type: 'IMPLEMENTATION', observations: null, completedAt: null, createdAt: new Date(), updatedAt: new Date(), ...data }
         storedAcceptanceCriteria.push(criterion)
-        return { ...criterion, createdBy: userView(criterion.createdById), completedBy: userView(criterion.completedById) }
+         return { ...criterion, createdBy: userView((criterion as Record<string, unknown>).createdById), completedBy: userView((criterion as Record<string, unknown>).completedById) }
       }),
       update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
         const criterion = storedAcceptanceCriteria.find((item) => item.id === where.id)
@@ -696,7 +774,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         efficacyProgressSeq += 1
         const progress = { id: `cmefficacyprogress${String(efficacyProgressSeq).padStart(16, '0')}`, createdAt: new Date(), ...data }
         storedEfficacyProgress.push(progress)
-        return { ...progress, createdBy: userView(progress.createdById) }
+         return { ...progress, createdBy: userView((progress as Record<string, unknown>).createdById) }
       }),
     },
     auditEfficacyEvaluationEvidence: {
@@ -894,7 +972,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
       count: vi.fn(async ({ where }: { where?: AnyWhere } = {}) => storedFiles.filter((file) => fileMatches(file, where)).length),
       create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
         fileSeq += 1
-        const file = { id: `cmfile${String(fileSeq).padStart(22, '0')}`, createdAt: new Date(), updatedAt: new Date(), ...data }
+        const file = { id: `cmfile${String(fileSeq).padStart(22, '0')}`, createdAt: new Date(), updatedAt: new Date(), reportVersion: null, ...data }
         storedFiles.push(file)
         return file
       }),
@@ -1361,7 +1439,7 @@ describe('quality assurance API', () => {
     expect(response.status).toBe(200)
     expect(response.body.proposals).toHaveLength(1)
     expect(generateAuditChecklist).toHaveBeenCalledOnce()
-    const context = generateAuditChecklist.mock.calls[0][0]
+     const context = (generateAuditChecklist.mock.calls as unknown as Array<[ChecklistContextProbe]>)[0][0]
     expect(context.processes[0].sipoc).not.toHaveLength(0)
     expect(context.procedures.map((item) => item.id)).toEqual([procedureId])
     expect(context.sources).toEqual(expect.arrayContaining([expect.objectContaining({ id: procedureId, type: 'PROCEDURE' })]))
@@ -1386,7 +1464,7 @@ describe('quality assurance API', () => {
     const response = await agent.post(`/api/audits/${auditId}/checklists/generate`).send({ maxQuestions: 8, activityId, dimension: 'COMPLIANCE' })
 
     expect(response.status).toBe(200)
-    const context = generateAuditChecklist.mock.calls[0][0]
+      const context = (generateAuditChecklist.mock.calls as unknown as Array<[ChecklistContextProbe]>)[0][0]
     expect(context.activity).toMatchObject({ id: activityId, title: 'Revisión del proceso comercial', requestedDimension: 'COMPLIANCE', process: { id: processId } })
     expect(context.processes).toHaveLength(1)
     expect(context.processes[0].id).toBe(processId)
@@ -1412,8 +1490,8 @@ describe('quality assurance API', () => {
 
     const response = await agent.post(`/api/audits/${auditId}/checklists/generate`).send({ activityId })
 
-    expect(response.status).toBe(200)
-    const context = generateAuditChecklist.mock.calls[0][0]
+     expect(response.status).toBe(200)
+     const context = (generateAuditChecklist.mock.calls as unknown as Array<[ChecklistContextProbe]>)[0][0]
     expect(context.activity).toMatchObject({ id: activityId, type: 'OPENING_MEETING', process: null })
     expect(context.processes).toHaveLength(1)
     expect(context.processes[0].sipoc).toEqual([])

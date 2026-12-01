@@ -57,6 +57,7 @@ export type AuditChecklistContextActivity = {
     description: string | null
   } | null
   requestedDimension: 'COMPLIANCE' | 'IMPLEMENTATION' | 'EFFECTIVENESS' | null
+  customProcess?: string | null
 }
 export type AuditChecklistContext = {
   audit: {
@@ -1388,6 +1389,7 @@ export class AIService {
         'GENERACIÓN CONTEXTUAL DESDE UNA ACTIVIDAD DE AUDITORÍA.',
         'Las propuestas deben responder al propósito, tipo, título y descripción de la actividad recibida.',
         'No generes preguntas de procesos ajenos al proceso de la actividad. Si la actividad no tiene proceso asociado, prioriza su propósito y los criterios generales de la auditoría; no conviertas automáticamente una reunión de apertura o cierre en una revisión técnica del proceso principal.',
+        context.activity.customProcess ? `La actividad tiene un proceso personalizado no catalogado: "${context.activity.customProcess}". Úsalo como el proceso vinculado de la actividad, sin inventar un proceso catalogado ni sustituirlo por otro.` : '',
         context.activity.requestedDimension
           ? `La dimensión solicitada es ${context.activity.requestedDimension}; todas las propuestas deben usar exactamente esa dimensión.`
           : 'Si no hay una dimensión solicitada, selecciona COMPLIANCE, IMPLEMENTATION o EFFECTIVENESS según el contenido concreto de cada pregunta.',

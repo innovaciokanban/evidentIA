@@ -7,16 +7,14 @@ type AuditIndependenceFormProps = {
   member: AuditTeamMember
   saving: boolean
   error: string
-  onSubmit: (payload: { status: AuditIndependenceStatus; declaration: string | null; conflictDescription: string | null; mitigationMeasures: string | null }) => void
+  onSubmit: (payload: { status: AuditIndependenceStatus; conflictDescription: string | null; mitigationMeasures: string | null }) => void
   onClose: () => void
 }
 
 export function AuditIndependenceForm({ member, saving, error, onSubmit, onClose }: AuditIndependenceFormProps) {
   const [status, setStatus] = useState<AuditIndependenceStatus>(member.independenceStatus)
-  const [declaration, setDeclaration] = useState(member.independenceDeclaration ?? '')
   const [conflictDescription, setConflictDescription] = useState(member.conflictDescription ?? '')
   const [mitigationMeasures, setMitigationMeasures] = useState(member.mitigationMeasures ?? '')
-  const requiresDeclaration = status !== 'PENDING'
   const requiresConflict = status === 'CONFLICT' || status === 'MITIGATED'
   const requiresMitigation = status === 'MITIGATED'
 
@@ -25,7 +23,6 @@ export function AuditIndependenceForm({ member, saving, error, onSubmit, onClose
     if (saving) return
     onSubmit({
       status,
-      declaration: declaration.trim() || null,
       conflictDescription: conflictDescription.trim() || null,
       mitigationMeasures: mitigationMeasures.trim() || null,
     })
@@ -38,7 +35,7 @@ export function AuditIndependenceForm({ member, saving, error, onSubmit, onClose
           <div>
             <p className="detail-label">INDEPENDENCIA</p>
             <h2 id="audit-independence-title">Evaluar a {member.auditor.name}</h2>
-            <p className="muted">La evaluación no se deduce del tipo de auditor. Registra la decisión y su sustento.</p>
+            <p className="muted">Registra el estado de independencia y, cuando aplique, documenta el conflicto y sus medidas de mitigación.</p>
           </div>
           <button type="button" className="icon-button" onClick={onClose} disabled={saving} aria-label="Cerrar evaluación">×</button>
         </header>
@@ -47,9 +44,6 @@ export function AuditIndependenceForm({ member, saving, error, onSubmit, onClose
             <select value={status} onChange={(event) => setStatus(event.target.value as AuditIndependenceStatus)} disabled={saving}>
               {Object.entries(independenceStatusLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
             </select>
-          </label>
-          <label>Declaración o evaluación
-            <textarea value={declaration} onChange={(event) => setDeclaration(event.target.value)} maxLength={5000} rows={3} required={requiresDeclaration} disabled={saving} placeholder="Describe la revisión realizada y la conclusión." />
           </label>
           <label>Descripción del conflicto{requiresConflict ? ' *' : ''}
             <textarea value={conflictDescription} onChange={(event) => setConflictDescription(event.target.value)} maxLength={5000} rows={3} required={requiresConflict} disabled={saving} placeholder="Documenta el conflicto, si existe." />

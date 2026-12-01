@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { startTransition, useCallback, useEffect, useMemo, useState } from 'react'
 import type { FormEvent } from 'react'
 import { api, ApiError } from '../../api'
 import type {
@@ -25,7 +25,10 @@ import {
   auditStatusLabels,
   draftFromAudit,
   emptyAuditDraft,
+  formatAuditPlannedPeriod,
   isTerminalAudit,
+  plannedAuditDurationDays,
+  type AuditWorkspaceSection,
   type AuditDraft,
   type QualityUser,
 } from './quality.model'
@@ -40,7 +43,7 @@ function findErrorMessage(requestError: unknown, fallback: string): string {
   return fallback
 }
 
-export function QualityPage({ user, initialAudits = [], initialLoading = true }: { user: { id: string; role: Role; companyId?: string | null }; initialAudits?: Audit[]; initialLoading?: boolean }) {
+export function QualityPage({ user, qualityIntent, initialAudits = [], initialLoading = true }: { user: { id: string; role: Role; companyId?: string | null }; qualityIntent?: { auditId: string; section: 'plan' } | null; initialAudits?: Audit[]; initialLoading?: boolean }) {
   const canWrite = user.role === 'SUPERUSER' || user.role === 'COMPANY_ADMIN'
   const [allUsers, setAllUsers] = useState<QualityUser[]>([])
   const [allProcesses, setAllProcesses] = useState<Process[]>([])
@@ -89,16 +92,27 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
   const [draft, setDraft] = useState<AuditDraft>(emptyAuditDraft)
   const [saving, setSaving] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [selectedSection, setSelectedSection] = useState<AuditWorkspaceSection>('resumen')
   const [workspaceView, setWorkspaceView] = useState<QualityWorkspaceView>('summary')
   const [pendingProgramId, setPendingProgramId] = useState<string | null>(null)
   const [programRefreshKey, setProgramRefreshKey] = useState(0)
   const [procedures, setProcedures] = useState<Procedure[]>([])
   const [programs, setPrograms] = useState<AuditProgram[]>([])
   const [showAuditorBank, setShowAuditorBank] = useState(false)
+
+  useEffect(() => {
+    if (!qualityIntent) return
+    startTransition(() => {
+      setWorkspaceView('audits')
+      setSelectedId(qualityIntent.auditId)
+      setSelectedSection(qualityIntent.section)
+    })
+  }, [qualityIntent])
   const historicalAuditUsers: QualityUser[] = editing ? [editing.leadAuditor, editing.responsible].filter((person): person is NonNullable<typeof person> => Boolean(person)).map((person) => ({ ...person, companyId: editing.companyId })) : []
   const auditUsers = activeUserOptions<QualityUser>(users, historicalAuditUsers)
 
   const selected = audits.find((audit) => audit.id === selectedId) ?? null
+  const plannedDurationDays = plannedAuditDurationDays(draft.plannedDate, draft.plannedEndDate)
 
   const loadAudits = useCallback(async () => {
     setLoading(true)
@@ -173,6 +187,7 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
   function openAudit(auditId: string) {
     setWorkspaceView('audits')
     setSelectedId(auditId)
+    setSelectedSection('resumen')
   }
 
   async function startEdit(audit: Audit) {
@@ -197,6 +212,16 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
     setSaving(true)
     setFormError('')
     setNotice('')
+    if (!draft.plannedDate || !draft.plannedEndDate) {
+      setFormError('Registra la fecha de inicio y la fecha de finalización del periodo planificado.')
+      setSaving(false)
+      return
+    }
+    if (draft.plannedEndDate < draft.plannedDate) {
+      setFormError('La fecha de finalización debe ser igual o posterior a la fecha de inicio.')
+      setSaving(false)
+      return
+    }
     const base = {
       title: draft.title,
       auditType: draft.auditType || undefined,
@@ -204,6 +229,7 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
       objectives: draft.objectives.trim() || null,
       criteria: draft.criteria,
       plannedDate: draft.plannedDate || null,
+      plannedEndDate: draft.plannedEndDate || null,
       leadAuditorId: draft.leadAuditorId || null,
       responsibleId: draft.responsibleId || null,
     }
@@ -259,9 +285,9 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
   return (
     <div className="quality-page page">
       <nav className="quality-workspace-tabs" role="tablist" aria-label="Secciones de aseguramiento de calidad">
-        <button type="button" role="tab" className={`quality-tab${workspaceView === 'summary' ? ' active' : ''}`} aria-selected={workspaceView === 'summary'} onClick={() => { setSelectedId(null); setWorkspaceView('summary') }}>Resumen</button>
-        <button type="button" role="tab" className={`quality-tab${workspaceView === 'programs' ? ' active' : ''}`} aria-selected={workspaceView === 'programs'} onClick={() => { setSelectedId(null); setWorkspaceView('programs') }}>Programas</button>
-        <button type="button" role="tab" className={`quality-tab${workspaceView === 'audits' ? ' active' : ''}`} aria-selected={workspaceView === 'audits'} onClick={() => { setSelectedId(null); setWorkspaceView('audits') }}>Auditorías <span>{visibleAudits.length}</span></button>
+        <button type="button" role="tab" className={`quality-tab${workspaceView === 'summary' ? ' active' : ''}`} aria-selected={workspaceView === 'summary'} onClick={() => { setSelectedId(null); setSelectedSection('resumen'); setWorkspaceView('summary') }}>Resumen</button>
+        <button type="button" role="tab" className={`quality-tab${workspaceView === 'programs' ? ' active' : ''}`} aria-selected={workspaceView === 'programs'} onClick={() => { setSelectedId(null); setSelectedSection('resumen'); setWorkspaceView('programs') }}>Programas</button>
+        <button type="button" role="tab" className={`quality-tab${workspaceView === 'audits' ? ' active' : ''}`} aria-selected={workspaceView === 'audits'} onClick={() => { setSelectedId(null); setSelectedSection('resumen'); setWorkspaceView('audits') }}>Auditorías <span>{visibleAudits.length}</span></button>
       </nav>
 
       {!showForm && !selected && <AuditProgramsPage
@@ -315,9 +341,6 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
                     {auditKinds.map((kind) => <option key={kind} value={kind}>{kind}</option>)}
                   </select>
                 </label>
-                <label>Fecha planeada
-                  <input type="date" value={draft.plannedDate} onChange={(event) => setDraft((current) => ({ ...current, plannedDate: event.target.value }))} />
-                </label>
                 <label>Auditor líder
                   <select value={draft.leadAuditorId} onChange={(event) => setDraft((current) => ({ ...current, leadAuditorId: event.target.value }))}>
                     <option value="">Sin asignar</option>
@@ -337,7 +360,19 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
               </div>
             </section>
             <section className="procedure-form-section quality-form-section-divider">
-              <div className="quality-form-section-heading"><span className="quality-form-section-number">02</span><div><strong>Marco de revisión</strong><small>Acota qué se revisará y contra qué referencia.</small></div></div>
+              <div className="quality-form-section-heading"><span className="quality-form-section-number">02</span><div><strong>Periodo planificado de auditoría</strong><small>Define las fechas previstas; no sustituyen el inicio y cierre reales.</small></div></div>
+              <div className="procedure-form-grid planned-audit-period-grid">
+                <label>Fecha de inicio
+                  <input type="date" value={draft.plannedDate} onChange={(event) => setDraft((current) => ({ ...current, plannedDate: event.target.value }))} required />
+                </label>
+                <label>Fecha de finalización
+                  <input type="date" value={draft.plannedEndDate} min={draft.plannedDate || undefined} onChange={(event) => setDraft((current) => ({ ...current, plannedEndDate: event.target.value }))} required />
+                </label>
+                <p className="planned-audit-duration" role="status">{plannedDurationDays ? `Duración planificada: ${plannedDurationDays} día${plannedDurationDays === 1 ? '' : 's'} calendario, contando inicio y finalización.` : 'La duración aparecerá al completar ambas fechas.'}</p>
+              </div>
+            </section>
+            <section className="procedure-form-section quality-form-section-divider">
+              <div className="quality-form-section-heading"><span className="quality-form-section-number">03</span><div><strong>Marco de revisión</strong><small>Acota qué se revisará y contra qué referencia.</small></div></div>
               <div className="procedure-form-grid">
                 <div className="procedure-field-wide">
                   <AuditScopeSelect
@@ -372,9 +407,11 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
           companyName={companies.find((company) => company.id === selected.companyId)?.name ?? (user.role === 'SUPERUSER' ? selected.companyId : 'Empresa actual')}
           users={users}
           processes={companyProcesses}
-          canWrite={canWrite}
-          onChanged={loadAudits}
-          onBack={() => setSelectedId(null)}
+           canWrite={canWrite}
+           currentUserId={user.id}
+           initialSection={selectedSection}
+           onChanged={loadAudits}
+           onBack={() => { setSelectedId(null); setSelectedSection('resumen') }}
           onEdit={() => void startEdit(selected)}
           onError={setFormError}
           onNotice={setNotice}
@@ -425,7 +462,7 @@ export function QualityPage({ user, initialAudits = [], initialLoading = true }:
                      )}
                     <div className="quality-audit-card-footer">
                       <div className="quality-audit-owner"><span className="avatar tiny">{(audit.responsible?.name ?? audit.leadAuditor?.name ?? '?').slice(0, 1).toUpperCase()}</span><span><small>Responsable</small><strong>{audit.responsible ? userOptionLabel(audit.responsible) : audit.leadAuditor ? userOptionLabel(audit.leadAuditor) : 'Sin asignar'}</strong></span></div>
-                      <span className="quality-audit-date">Planeada {formatMaybeDate(audit.plannedDate)}</span>
+                      <span className="quality-audit-date">Periodo {formatAuditPlannedPeriod(audit.plannedDate, audit.plannedEndDate, formatMaybeDate)}</span>
                       {checklistTotal > 0 && <div className="quality-required-progress" title={`${requiredPending} de ${checklistTotal} ítems obligatorios pendientes`}><span><small>Checklist</small><b>{requiredPending}/{checklistTotal} pendientes</b></span><span className="quality-progress-track"><i style={{ width: `${pendingRatio}%` }} /></span></div>}
                     </div>
                   </article>

@@ -23,6 +23,29 @@ export const auditPlanActivityStatusLabels: Record<AuditPlanActivityStatus, stri
   CANCELLED: 'Retirada',
 }
 
+export const auditPlanMethodologyOptions = [
+  'Revisión documental',
+  'Entrevistas',
+  'Observación directa',
+  'Inspección',
+  'Análisis de datos',
+  'Trazabilidad de procesos',
+  'Metodología combinada',
+  'Otra',
+] as const
+
+export const auditPlanSamplingMethodOptions = [
+  'Aleatorio simple',
+  'Sistemático',
+  'Estratificado',
+  'Basado en juicio profesional',
+  'Basado en riesgos',
+  'Por conveniencia',
+  'Revisión del 100 %',
+  'No aplica',
+  'Otro',
+] as const
+
 export type AuditPlanDraft = {
   methodology: string
   samplingMethod: string
@@ -44,10 +67,65 @@ export type AuditPlanActivityDraft = {
   scheduledStart: string
   scheduledEnd: string
   location: string
+  locationMode: AuditPlanActivityLocationMode
+  locationDetails: string
+  locationOtherDescription: string
   responsibleId: string
   processId: string
+  otherProcess: string
   auditorIds: string[]
   notes: string
+}
+
+export type AuditPlanActivityLocationMode = '' | 'PRESENCIAL' | 'VIRTUAL' | 'HYBRID' | 'OTHER'
+export const otherProcessOption = '__OTHER__'
+
+export const auditPlanActivityLocationLabels: Record<Exclude<AuditPlanActivityLocationMode, ''>, string> = {
+  PRESENCIAL: 'Presencial',
+  VIRTUAL: 'Virtual',
+  HYBRID: 'Híbrida',
+  OTHER: 'Otro',
+}
+
+export const otherProcessNotePrefix = '[EVIDENTIA:PROCESO_NO_CATALOGADO] '
+
+const parseActivityLocation = (location: string | null | undefined): Pick<AuditPlanActivityDraft, 'locationMode' | 'locationDetails' | 'locationOtherDescription'> => {
+  const value = location?.trim() ?? ''
+  if (!value) return { locationMode: '', locationDetails: '', locationOtherDescription: '' }
+  const knownMode = (Object.entries(auditPlanActivityLocationLabels) as Array<[Exclude<AuditPlanActivityLocationMode, ''>, string]>).find(([mode, label]) => mode !== 'OTHER' && (value === label || value.startsWith(`${label} · `)))
+  if (knownMode) {
+    return { locationMode: knownMode[0], locationDetails: value.slice(knownMode[1].length).replace(/^ · /, ''), locationOtherDescription: '' }
+  }
+  const otherMatch = value.match(/^Otro · (.*?)(?: · Ubicación: (.*))?$/)
+  if (otherMatch) return { locationMode: 'OTHER', locationOtherDescription: otherMatch[1], locationDetails: otherMatch[2] ?? '' }
+  return { locationMode: 'OTHER', locationDetails: '', locationOtherDescription: value }
+}
+
+export const serializeActivityLocation = (draft: AuditPlanActivityDraft): string | null => {
+  if (!draft.locationMode) return draft.location.trim() || null
+  if (draft.locationMode === 'OTHER') {
+    const description = draft.locationOtherDescription.trim()
+    if (!description) return null
+    return `Otro · ${description}${draft.locationDetails.trim() ? ` · Ubicación: ${draft.locationDetails.trim()}` : ''}`
+  }
+  const label = auditPlanActivityLocationLabels[draft.locationMode]
+  return `${label}${draft.locationDetails.trim() ? ` · ${draft.locationDetails.trim()}` : ''}`
+}
+
+export const customProcessFromNotes = (notes: string | null | undefined): string => {
+  const line = notes?.split('\n').find((item) => item.startsWith(otherProcessNotePrefix) && item.slice(otherProcessNotePrefix.length).trim())
+  return line ? line.slice(otherProcessNotePrefix.length).trim() : ''
+}
+
+export const activityNotesWithoutCustomProcess = (notes: string | null | undefined): string =>
+  (notes ?? '').split('\n').filter((line) => !line.startsWith(otherProcessNotePrefix)).join('\n').trim()
+
+export const serializeActivityNotes = (draft: AuditPlanActivityDraft): string | null => {
+  const values = [
+    draft.otherProcess.trim() ? `${otherProcessNotePrefix}${draft.otherProcess.trim()}` : '',
+    activityNotesWithoutCustomProcess(draft.notes),
+  ].filter(Boolean)
+  return values.length > 0 ? values.join('\n') : null
 }
 
 export const emptyAuditPlanActivityDraft: AuditPlanActivityDraft = {
@@ -57,8 +135,12 @@ export const emptyAuditPlanActivityDraft: AuditPlanActivityDraft = {
   scheduledStart: '',
   scheduledEnd: '',
   location: '',
+  locationMode: '',
+  locationDetails: '',
+  locationOtherDescription: '',
   responsibleId: '',
   processId: '',
+  otherProcess: '',
   auditorIds: [],
   notes: '',
 }
@@ -81,10 +163,12 @@ export const activityDraftFromActivity = (activity: AuditPlanActivity): AuditPla
   scheduledStart: toDateTimeLocal(activity.scheduledStart),
   scheduledEnd: toDateTimeLocal(activity.scheduledEnd),
   location: activity.location ?? '',
+  ...parseActivityLocation(activity.location),
   responsibleId: activity.responsible?.id ?? '',
-  processId: activity.process?.id ?? '',
+  processId: customProcessFromNotes(activity.notes) ? otherProcessOption : (activity.process?.id ?? ''),
+  otherProcess: customProcessFromNotes(activity.notes),
   auditorIds: (activity.auditors ?? []).map((auditor) => auditor.teamMemberId),
-  notes: activity.notes ?? '',
+  notes: activityNotesWithoutCustomProcess(activity.notes),
 })
 
 export const validateActivityDraft = (draft: AuditPlanActivityDraft): string => {
@@ -94,6 +178,8 @@ export const validateActivityDraft = (draft: AuditPlanActivityDraft): string => 
   const end = new Date(draft.scheduledEnd)
   if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return 'Las fechas de la actividad no son válidas.'
   if (start >= end) return 'La hora de fin debe ser posterior a la hora de inicio.'
+  if (draft.locationMode === 'OTHER' && draft.locationOtherDescription.trim().length < 1) return 'Especifica la modalidad o el lugar para la opción Otro.'
+  if (draft.processId === otherProcessOption && draft.otherProcess.trim().length < 1) return 'Especifica el proceso vinculado cuando selecciones Otro.'
   return ''
 }
 

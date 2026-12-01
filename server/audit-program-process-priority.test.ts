@@ -19,7 +19,7 @@ function makeDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) {
   const users = [admin, companyUser, foreignAdmin]
   const currentUser = users.find((user) => user.role === role && user.companyId === userCompanyId) ?? { ...admin, role, companyId: userCompanyId }
   const passwordHash = bcrypt.hashSync('Password123!', 4)
-  const programs = [{ id: programId, companyId, status: 'DRAFT' as const }]
+   const programs: Array<{ id: string; companyId: string; status: 'DRAFT' | 'ACTIVE' | 'COMPLETED' | 'CANCELLED' }> = [{ id: programId, companyId, status: 'DRAFT' }]
   const processes = [
     processSeed('cmprocess00000000000000001', 'Proceso operativo'),
     processSeed('cmprocess00000000000000002', 'Proceso estratégico'),
