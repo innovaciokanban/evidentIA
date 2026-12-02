@@ -1333,6 +1333,14 @@ export const actionItemCreateSchema = z.object({
   dueDate: z.coerce.date().nullable().optional(),
 })
 
+export const checkyActionCreateSchema = z.object({
+  title: z.string().trim().min(3).max(120),
+  description: z.string().trim().min(3).max(5000),
+  priority: priorityLevelSchema,
+  responsibleId: idReference.nullable().optional(),
+  dueDate: z.coerce.date().nullable().optional(),
+})
+
 export const actionItemUpdateSchema = z.object({
   title: z.string().trim().min(3).max(120).optional(),
   description: z.string().trim().min(3).max(5000).optional(),
@@ -1701,6 +1709,16 @@ export const checkyMessageCreateSchema = z.object({
 export const checkySuggestionDecisionSchema = z.object({
   status: z.enum(['ACCEPTED', 'REJECTED']),
   decisionNote: z.string().trim().min(1).max(1000).optional(),
+})
+
+export const checkyResolutionCreateSchema = z.object({
+  note: z.string().trim().min(1).max(1000).optional(),
+  reviewedReferences: z.object({
+    factorIds: z.array(idReference).max(100).default([]),
+    crossIds: z.array(idReference).max(100).default([]),
+    objectiveIds: z.array(idReference).max(100).default([]),
+    indicatorIds: z.array(idReference).max(100).default([]),
+  }).default({ factorIds: [], crossIds: [], objectiveIds: [], indicatorIds: [] }),
 })
 
 /**

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api } from '../../api'
 import { EmptyState } from '../ui/EmptyState'
 import { LoadingState } from '../ui/LoadingState'
@@ -297,7 +297,7 @@ function RelationMap({ objectives }: { objectives: StrategicObjective[] }) {
   return <section className="smart-relation-map"><div className="smart-relation-map-heading"><div><span className="detail-label">MAPA DE RELACIONES</span><h3>Objetivos y estrategias</h3></div><p>Una lectura rápida de qué estrategias sostienen cada objetivo.</p></div><div className="smart-relation-map-list">{linkedObjectives.map((objective) => <div className="smart-relation-map-row" key={objective.id}><div className="smart-map-objective"><span className="smart-map-node objective-node">◎</span><strong>{objective.title}</strong></div><div className="smart-map-lines" aria-hidden="true">{objective.strategies.map((link) => <span key={link.id} />)}</div><div className="smart-map-strategies">{objective.strategies.map((link) => <span key={link.id} className={`smart-map-pill ${sourceTones[link.source]}`}>{link.strategyTitle}</span>)}</div></div>)}</div></section>
 }
 
-export function StrategicObjectivesSection({ diagnosticId, companyId, canWrite, initialObjectives, initialStrategyOptions, initialSuggestions, initialLoading, initialExpandedId }: { diagnosticId: string; companyId?: string; canWrite: boolean; initialObjectives?: StrategicObjective[]; initialStrategyOptions?: StrategicStrategyOption[]; initialSuggestions?: StrategicObjectiveSuggestionCard[]; initialLoading?: boolean; initialExpandedId?: string | null }) {
+export function StrategicObjectivesSection({ diagnosticId, companyId, canWrite, initialObjectives, initialStrategyOptions, initialSuggestions, initialLoading, initialExpandedId, initialIndicatorObjectiveId, onCompletionChange, onUnsavedChange, onInitialIndicatorConsumed }: { diagnosticId: string; companyId?: string; canWrite: boolean; initialObjectives?: StrategicObjective[]; initialStrategyOptions?: StrategicStrategyOption[]; initialSuggestions?: StrategicObjectiveSuggestionCard[]; initialLoading?: boolean; initialExpandedId?: string | null; initialIndicatorObjectiveId?: string | null; onCompletionChange?: (completed: boolean) => void; onUnsavedChange?: (dirty: boolean) => void; onInitialIndicatorConsumed?: () => void }) {
   const [objectives, setObjectives] = useState<StrategicObjective[]>(initialObjectives ?? [])
   const [strategyOptions, setStrategyOptions] = useState<StrategicStrategyOption[]>(initialStrategyOptions ?? [])
   const [loading, setLoading] = useState(initialLoading ?? (initialObjectives === undefined || initialStrategyOptions === undefined))
@@ -322,6 +322,11 @@ export function StrategicObjectivesSection({ diagnosticId, companyId, canWrite, 
   const [indicatorSaving, setIndicatorSaving] = useState(false)
   const [indicatorError, setIndicatorError] = useState('')
   const [indicatorUsers, setIndicatorUsers] = useState<KpiUser[]>([])
+  const initialIndicatorHandled = useRef<string | null>(null)
+
+  useEffect(() => { onCompletionChange?.(objectives.some((objective) => objective.status === 'APPROVED')) }, [objectives, onCompletionChange])
+  useEffect(() => { onUnsavedChange?.(modalOpen || indicatorModalOpen) }, [indicatorModalOpen, modalOpen, onUnsavedChange])
+  useEffect(() => () => { onUnsavedChange?.(false) }, [onUnsavedChange])
 
   const loadIndicatorUsers = useCallback(async () => {
     if (!companyId) return
@@ -431,6 +436,31 @@ export function StrategicObjectivesSection({ diagnosticId, companyId, canWrite, 
     setModalOpen(true)
     setIndicatorModalOpen(true)
   }
+
+  function openIndicatorEditorForObjective(objective: StrategicObjective) {
+    setEditing(objective)
+    setDraft(draftOf(objective))
+    setEditingIndicatorId(null)
+    setEditingIndicatorIndex(null)
+    setIndicatorEditor(indicatorDraftOf(null))
+    setIndicatorError('')
+    setModalOpen(true)
+    setIndicatorModalOpen(true)
+  }
+
+  useEffect(() => {
+    if (!canWrite || loading || !initialIndicatorObjectiveId || initialIndicatorHandled.current === initialIndicatorObjectiveId) return
+    const objective = objectives.find((item) => item.id === initialIndicatorObjectiveId)
+    if (!objective || indicatorModalOpen) return
+    initialIndicatorHandled.current = initialIndicatorObjectiveId
+    const timer = window.setTimeout(() => {
+      const existingIndicator = objective.indicators?.[0] ?? objective.indicator
+      if (existingIndicator) openIndicatorEditorForId(objective, existingIndicator.id)
+      else openIndicatorEditorForObjective(objective)
+      onInitialIndicatorConsumed?.()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [canWrite, indicatorModalOpen, initialIndicatorObjectiveId, loading, objectives, onInitialIndicatorConsumed])
 
   async function saveIndicator() {
     if (indicatorSaving) return

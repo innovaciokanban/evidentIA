@@ -155,6 +155,10 @@ enum CheckySuggestionStatus {
   REJECTED
 }
 
+enum CheckyResolutionDecision {
+  CONFIRMED
+}
+
 enum CheckyCategory {
   REVIEW_ASPECTS
   MISSING_CROSSES
@@ -375,6 +379,7 @@ model User {
   createdStrategicObjectives                     StrategicObjective[]                  @relation("CreatedStrategicObjectives")
   requestedStrategicObjectiveSuggestions         StrategicObjectiveSuggestion[]        @relation("RequestedStrategicObjectiveSuggestions")
   requestedAuditCheckySuggestions                AuditCheckySuggestion[]               @relation("RequestedAuditCheckySuggestions")
+  checkyMessageResolutions                       CheckyMessageResolution[]             @relation("CheckyMessageResolutionActors")
   strategicObjectiveLinks                        StrategicObjectiveStrategy[]          @relation("LinkedStrategicObjectiveStrategies")
   strategicObjectiveHistory                      StrategicObjectiveHistory[]           @relation("StrategicObjectiveHistoryActors")
   createdLearningCourses                         LearningCourse[]                      @relation("LearningCourseCreators")
@@ -929,10 +934,33 @@ model CheckyMessage {
   suggestedStrategyTitle       String?
   suggestedStrategyDescription String?
   session                      CheckySession           @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  resolutions                  CheckyMessageResolution[]
   createdAt                    DateTime                @default(now())
 
   @@index([sessionId])
   @@index([status])
+}
+
+/**
+ * Confirmaciones explícitas de resolución de una recomendación de mejora de Checky. Es historial
+ * append-only: las modificaciones DOFA/SMART no crean filas y una acción completada sigue siendo
+ * otra vía válida de resolución derivada desde ActionItem.status.
+ */
+model CheckyMessageResolution {
+  id                  String                   @id @default(cuid())
+  messageId           String
+  decision            CheckyResolutionDecision @default(CONFIRMED)
+  note                String?
+  reviewedReferences  Json
+  actorId             String
+  actorName           String
+  actorEmail          String
+  message             CheckyMessage            @relation(fields: [messageId], references: [id], onDelete: Cascade)
+  actor               User                     @relation("CheckyMessageResolutionActors", fields: [actorId], references: [id], onDelete: Restrict)
+  createdAt           DateTime                 @default(now())
+
+  @@index([messageId, createdAt])
+  @@index([actorId])
 }
 
 model StrategicObjective {

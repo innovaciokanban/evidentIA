@@ -5,7 +5,7 @@ import { z } from 'zod'
 import cookieParser from 'cookie-parser'
 import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
-import { ActionItemStatus, AuditEfficacyEvaluationStatus, AuditEfficacyOutcome, Prisma, PrismaClient, Priority, CrossOrigin, CrossType, CheckyCategory, CheckyFindingBasis, CheckySuggestionStatus, ProcessType, ProcedureHistoryAction, ProcedureStatus, Role, UserStatusEventType, AuditChecklistResult, AuditCorrectiveActionStatus, AuditEventType, AuditFindingStatus, AuditImmediateCorrectionStatus, AuditRootCauseAnalysisStatus, AuditRootCauseStatus, AuditStatus, RiskAuditEventType, StrategicObjectiveHistoryEventType, StrategicObjectiveOrigin, StrategicObjectiveStatus, StrategicObjectiveStrategySource, TicketAssignmentApprovalSource, TicketAssignmentApprovalStatus, TicketAuditEventType, TicketPriority, TicketStatus } from '@prisma/client'
+import { ActionItemStatus, AuditEfficacyEvaluationStatus, AuditEfficacyOutcome, Prisma, PrismaClient, Priority, CrossOrigin, CrossType, CheckyCategory, CheckyFindingBasis, CheckyResolutionDecision, CheckySuggestionStatus, ProcessType, ProcedureHistoryAction, ProcedureStatus, Role, UserStatusEventType, AuditChecklistResult, AuditCorrectiveActionStatus, AuditEventType, AuditFindingStatus, AuditImmediateCorrectionStatus, AuditRootCauseAnalysisStatus, AuditRootCauseStatus, AuditStatus, RiskAuditEventType, StrategicObjectiveHistoryEventType, StrategicObjectiveOrigin, StrategicObjectiveStatus, StrategicObjectiveStrategySource, TicketAssignmentApprovalSource, TicketAssignmentApprovalStatus, TicketAuditEventType, TicketPriority, TicketStatus } from '@prisma/client'
 import { env } from './env.js'
 import { prisma } from './prisma.js'
 import { authenticate, clearSessionCookie, createSessionForActiveUser, lockUserForUpdate, publicUser, requireRole, revokeUserSessions, setSessionCookie } from './auth.js'
@@ -45,6 +45,7 @@ import { strategicObjectiveApprovalSchema, strategicObjectiveCreateSchema, strat
 import { strategicObjectiveSuggestionDedupeKey } from './strategic-objective-suggestions.js'
 import { auditCheckySuggestionDedupeKey } from './audit-checky-suggestions.js'
 import { embeddedKpiListSchema } from './validation.js'
+import { checkyActionCreateSchema, checkyResolutionCreateSchema } from './validation.js'
 import { auditActionAcceptanceCriterionCreateSchema, auditActionAcceptanceCriterionUpdateSchema, auditCheckySuggestionAcceptanceSchema, auditCheckySuggestionPayloadSchema, auditCheckySuggestionRejectionSchema, auditCheckySuggestionRequestSchema, auditCheckySuggestionUpdateSchema, auditCorrectiveActionCauseLinkSchema, auditCorrectiveActionCauseQuerySchema, auditImmediateCorrectionCancelSchema, auditImmediateCorrectionCompleteSchema, auditImmediateCorrectionCreateSchema, auditImmediateCorrectionStartSchema, auditImmediateCorrectionUpdateSchema, auditRootCauseAnalysisCreateSchema, auditRootCauseAnalysisStatusChangeSchema, auditRootCauseAnalysisUpdateSchema, auditRootCauseCreateSchema, auditRootCauseFiveWhyStepCreateSchema, auditRootCauseFiveWhyStepUpdateSchema, auditRootCauseStatusChangeSchema, auditRootCauseUpdateSchema } from './validation.js'
 import { processIndicatorCreateSchema, processIndicatorUpdateSchema } from './validation.js'
 import { auditEfficacyCriterionResultUpdateSchema, auditEfficacyEvaluationCreateSchema, auditEfficacyEvaluationProgressCreateSchema, auditEfficacyEvaluationStatusChangeSchema, auditEfficacyEvaluationUpdateSchema, auditEfficacyEvidenceFileLinkSchema, auditEfficacyEvidenceLinkSchema } from './validation.js'
@@ -604,7 +605,16 @@ const checkySessionView = (session: { id: string; diagnosticId: string; title: s
   updatedAt: session.updatedAt,
 })
 
-const checkyMessageView = (message: { id: string; sessionId: string; role: string; content: string; category: string | null; basis: string | null; evidenceIds: string[]; insufficientData: boolean; missingInformation: string[]; status: string | null; decisionNote: string | null; suggestedStrategyTitle: string | null; suggestedStrategyDescription: string | null; createdAt: Date }, swotItems: readonly SwotTextItem[] = []) => ({
+const checkyResolutionView = (resolution: { id: string; decision: string; note: string | null; reviewedReferences: Prisma.JsonValue; actorId: string; actorName: string; actorEmail: string; createdAt: Date } | null) => resolution ? ({
+  id: resolution.id,
+  decision: resolution.decision,
+  note: resolution.note,
+  reviewedReferences: resolution.reviewedReferences,
+  actor: { id: resolution.actorId, name: resolution.actorName, email: resolution.actorEmail },
+  createdAt: resolution.createdAt,
+}) : null
+
+const checkyMessageView = (message: { id: string; sessionId: string; role: string; content: string; category: string | null; basis: string | null; evidenceIds: string[]; insufficientData: boolean; missingInformation: string[]; status: string | null; decisionNote: string | null; suggestedStrategyTitle: string | null; suggestedStrategyDescription: string | null; createdAt: Date; resolutions?: Array<{ id: string; decision: string; note: string | null; reviewedReferences: Prisma.JsonValue; actorId: string; actorName: string; actorEmail: string; createdAt: Date }> }, swotItems: readonly SwotTextItem[] = []) => ({
   id: message.id,
   sessionId: message.sessionId,
   role: message.role,
@@ -618,8 +628,16 @@ const checkyMessageView = (message: { id: string; sessionId: string; role: strin
   decisionNote: message.decisionNote,
   suggestedStrategyTitle: message.suggestedStrategyTitle == null ? null : sanitizeTextWithSwotItems(message.suggestedStrategyTitle, swotItems),
   suggestedStrategyDescription: message.suggestedStrategyDescription == null ? null : sanitizeTextWithSwotItems(message.suggestedStrategyDescription, swotItems),
+  resolution: checkyResolutionView(message.resolutions?.[0] ?? null),
   createdAt: message.createdAt,
 })
+
+const checkyMessageWithLatestResolution = {
+  resolutions: {
+    orderBy: { createdAt: 'desc' as const },
+    take: 1,
+  },
+} as const
 
 /**
  * Traduce la lista consolidada de estrategias al shape que consume Checky. Es la misma lectura que
@@ -12863,7 +12881,7 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
       response.status(404).json({ error: 'Checky session not found' })
       return
     }
-    const messages = await db.checkyMessage.findMany({ where: { sessionId: session.id }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
+    const messages = await db.checkyMessage.findMany({ where: { sessionId: session.id }, include: checkyMessageWithLatestResolution, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })
     const items = await db.sWOTItem.findMany({ where: { swot: { diagnosticId: session.diagnosticId } }, select: { id: true, type: true, description: true } })
     const crosses = await db.strategicCross.findMany({ where: { diagnosticId: session.diagnosticId }, select: { id: true, factor1Id: true, factor2Id: true } })
     // La lectura vuelve a aplicar la regla: una sugerencia que pretende ser estrategia sin pareja
@@ -13065,7 +13083,7 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
     const strategy = message.suggestedStrategyDescription === null
       ? null
       : sanitizeTextWithSwotItems(message.suggestedStrategyDescription, factors)
-    let created: { cross: Prisma.StrategicCrossGetPayload<{ include: typeof crossInclude }>; suggestion: ReturnType<typeof checkyMessageView> }
+    let created: { cross: Prisma.StrategicCrossGetPayload<{ include: typeof crossInclude }>; suggestion: typeof message }
     try {
       created = await db.$transaction(async (tx) => {
         // Re-checked inside the transaction so a cross created concurrently cannot slip through.
@@ -13091,6 +13109,202 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
       return
     }
     response.status(201).json({ suggestion: checkyMessageView(created.suggestion, factors), cross: crossView(created.cross) })
+  }))
+
+  app.post('/api/checky/suggestions/:messageId/action', authMiddleware, userWriteGuard, asyncHandler(async (request, response) => {
+    const parsed = checkyActionCreateSchema.safeParse(request.body)
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Invalid Checky action data', details: parsed.error.issues })
+      return
+    }
+    const message = await db.checkyMessage.findUnique({ where: { id: String(request.params.messageId) } })
+    if (!message) {
+      response.status(404).json({ error: 'Checky message not found' })
+      return
+    }
+    const session = await checkySessionForRequest(request, message.sessionId)
+    if (!session) {
+      response.status(404).json({ error: 'Checky message not found' })
+      return
+    }
+    if (message.role !== 'CHECKY' || message.category !== 'REVIEW_ASPECTS') {
+      response.status(400).json({ error: 'Only a REVIEW_ASPECTS suggestion can create an action' })
+      return
+    }
+    if (message.status !== 'ACCEPTED') {
+      response.status(409).json({ error: 'Accept this suggestion before creating an action' })
+      return
+    }
+    if (parsed.data.responsibleId) {
+      const responsible = await db.user.findUnique({ where: { id: parsed.data.responsibleId }, select: { id: true, companyId: true, isActive: true } })
+      if (!responsible) {
+        response.status(400).json({ error: 'Responsible user not found' })
+        return
+      }
+      if (responsible.isActive === false) {
+        response.status(409).json({ error: 'Responsible user is inactive' })
+        return
+      }
+      if (request.user?.role !== Role.SUPERUSER && responsible.companyId !== request.user?.companyId) {
+        response.status(403).json({ error: 'You can only assign responsibilities to users of your own company' })
+        return
+      }
+    }
+
+    const factors = message.evidenceIds.length > 0
+      ? await db.sWOTItem.findMany({ where: { id: { in: message.evidenceIds }, swot: { diagnosticId: session.diagnosticId } }, select: { id: true, description: true } })
+      : []
+    const [rawTitle = '', ...rawDetail] = message.content.split('\n')
+    const sourceTitle = sanitizeTextWithSwotItems(rawTitle, factors).trim() || 'Aspecto a revisar identificado por Checky'
+    const sourceDescription = sanitizeTextWithSwotItems(rawDetail.join('\n').trim() || sourceTitle, factors)
+    const planTitle = `Acción: ${sourceTitle}`.slice(0, 120)
+    const planDescription = sourceDescription || sourceTitle
+    const sourceKey = { diagnosticId: session.diagnosticId, strategySource: 'CHECKY', strategySourceRef: message.id }
+
+    try {
+      const result = await db.$transaction(async (tx) => {
+        let plan = await tx.actionPlan.findUnique({ where: { diagnosticId_strategySource_strategySourceRef: sourceKey }, include: actionPlanInclude })
+        if (plan?.items[0]) {
+          const existingTicket = plan.items[0].ticket?.id
+            ? await tx.ticket.findUnique({ where: { id: plan.items[0].ticket.id }, include: ticketInclude })
+            : null
+          return { plan, item: plan.items[0], ticket: existingTicket, assignmentApproval: null, created: false }
+        }
+        if (!plan) {
+          plan = await tx.actionPlan.create({
+            data: {
+              ...sourceKey,
+              title: planTitle,
+              description: planDescription,
+              status: 'ACTIVE',
+              createdById: request.user!.id,
+              strategyTitle: sourceTitle,
+              strategyDescription: sourceDescription || null,
+            },
+            include: actionPlanInclude,
+          })
+        }
+        const created = await tx.actionItem.create({
+          data: {
+            actionPlanId: plan.id,
+            title: parsed.data.title,
+            description: parsed.data.description,
+            priority: parsed.data.priority,
+            status: 'PENDING',
+            responsibleId: null,
+            dueDate: parsed.data.dueDate ?? null,
+          },
+          include: actionItemInclude,
+        })
+        const createdTicket = await tx.ticket.create({
+          data: ticketDataFromActionItem({
+            title: created.title,
+            description: created.description,
+            status: created.status,
+            priority: created.priority,
+            responsibleId: created.responsibleId,
+            dueDate: created.dueDate,
+            actionItemId: created.id,
+            createdById: request.user!.id,
+          }, null),
+          include: ticketInclude,
+        })
+        await ticketAuditWrite(tx, {
+          ticketId: createdTicket.id,
+          eventType: TicketAuditEventType.TICKET_CREATED,
+          summary: 'Ticket de actividad Checky creado',
+          actor: request.user!,
+          changes: ticketAuditCreatedChanges(ticketAuditSnapshot(createdTicket)),
+          metadata: { actionItemId: created.id, checkyMessageId: message.id, origin: 'CHECKY' },
+        })
+        const assignmentApproval = parsed.data.responsibleId
+          ? await createTicketAssignmentApproval(tx, {
+            ticketId: createdTicket.id,
+            requestedById: request.user!.id,
+            proposedAssigneeId: parsed.data.responsibleId,
+            source: TicketAssignmentApprovalSource.ACTION_ITEM,
+            actor: request.user!,
+          })
+          : null
+        const refreshedPlan = await tx.actionPlan.findUnique({ where: { id: plan.id }, include: actionPlanInclude })
+        return { plan: refreshedPlan ?? plan, item: created, ticket: createdTicket, assignmentApproval, created: true }
+      })
+      response.status(result.created ? 201 : 200).json({ actionPlan: actionPlanView(result.plan), item: actionItemView(result.item), ticket: result.ticket ? ticketView(result.ticket) : null, ...(result.assignmentApproval ? { assignmentApproval: result.assignmentApproval } : {}) })
+    } catch (error) {
+      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
+        response.status(409).json({ error: 'An action for this Checky suggestion is already being created' })
+        return
+      }
+      throw error
+    }
+  }))
+
+  app.post('/api/checky/suggestions/:messageId/resolve', authMiddleware, userWriteGuard, asyncHandler(async (request, response) => {
+    const parsed = checkyResolutionCreateSchema.safeParse(request.body ?? {})
+    if (!parsed.success) {
+      response.status(400).json({ error: 'Invalid Checky resolution data', details: parsed.error.issues })
+      return
+    }
+    const message = await db.checkyMessage.findUnique({ where: { id: String(request.params.messageId) } })
+    if (!message) {
+      response.status(404).json({ error: 'Checky message not found' })
+      return
+    }
+    const session = await checkySessionForRequest(request, message.sessionId)
+    if (!session) {
+      response.status(404).json({ error: 'Checky message not found' })
+      return
+    }
+    if (message.role !== 'CHECKY' || message.category !== 'REVIEW_ASPECTS') {
+      response.status(400).json({ error: 'Only a REVIEW_ASPECTS suggestion can be resolved' })
+      return
+    }
+    if (message.status !== 'ACCEPTED') {
+      response.status(409).json({ error: 'Accept this suggestion before confirming its resolution' })
+      return
+    }
+
+    const references = parsed.data.reviewedReferences
+    const factorIds = [...new Set(references.factorIds)]
+    const crossIds = [...new Set(references.crossIds)]
+    const objectiveIds = [...new Set(references.objectiveIds)]
+    const indicatorIds = [...new Set(references.indicatorIds)]
+    const [factors, crosses, objectives, indicators] = await Promise.all([
+      factorIds.length > 0
+        ? db.sWOTItem.findMany({ where: { id: { in: factorIds }, swot: { diagnosticId: session.diagnosticId } }, select: { id: true, type: true, description: true, updatedAt: true } })
+        : [],
+      crossIds.length > 0
+        ? db.strategicCross.findMany({ where: { id: { in: crossIds }, diagnosticId: session.diagnosticId }, select: { id: true, crossType: true, strategy: true, updatedAt: true, factor1: { select: { id: true, type: true, description: true } }, factor2: { select: { id: true, type: true, description: true } } } })
+        : [],
+      objectiveIds.length > 0
+        ? db.strategicObjective.findMany({ where: { id: { in: objectiveIds }, diagnosticId: session.diagnosticId }, select: { id: true, title: true, status: true, updatedAt: true } })
+        : [],
+      indicatorIds.length > 0
+        ? db.strategicObjectiveIndicator.findMany({ where: { id: { in: indicatorIds }, objective: { diagnosticId: session.diagnosticId } }, select: { id: true, objectiveId: true, name: true, targetValue: true, deadline: true, updatedAt: true } })
+        : [],
+    ])
+    if (factors.length !== factorIds.length || crosses.length !== crossIds.length || objectives.length !== objectiveIds.length || indicators.length !== indicatorIds.length) {
+      response.status(400).json({ error: 'One or more reviewed references do not belong to this diagnostic' })
+      return
+    }
+    const reviewedReferences = {
+      factors: factors.map((factor) => ({ id: factor.id, type: factor.type, description: factor.description, updatedAt: factor.updatedAt })),
+      crosses: crosses.map((cross) => ({ id: cross.id, crossType: cross.crossType, strategy: cross.strategy, updatedAt: cross.updatedAt, factor1: cross.factor1, factor2: cross.factor2 })),
+      objectives: objectives.map((objective) => ({ id: objective.id, title: objective.title, status: objective.status, updatedAt: objective.updatedAt })),
+      indicators: indicators.map((indicator) => ({ id: indicator.id, objectiveId: indicator.objectiveId, name: indicator.name, targetValue: indicator.targetValue, deadline: indicator.deadline, updatedAt: indicator.updatedAt })),
+    }
+    const resolution = await db.checkyMessageResolution.create({
+      data: {
+        messageId: message.id,
+        decision: CheckyResolutionDecision.CONFIRMED,
+        note: parsed.data.note ?? null,
+        reviewedReferences,
+        actorId: request.user!.id,
+        actorName: request.user!.name,
+        actorEmail: request.user!.email,
+      },
+    })
+    response.status(201).json({ resolution: checkyResolutionView(resolution) })
   }))
 
   app.get('/api/diagnostics/:id/action-plans', authMiddleware, asyncHandler(async (request, response) => {

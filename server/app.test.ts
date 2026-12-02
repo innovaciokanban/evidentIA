@@ -3712,6 +3712,95 @@ describe('Checky strategic assistant', () => {
     })
   })
 
+  describe('converting Checky review aspects into actions', () => {
+    it('requires acceptance, creates one traced action and is idempotent', async () => {
+      const db = makeDb()
+      const agent = await (async () => {
+        const result = request.agent(createApp(db, { consultChecky: vi.fn(async () => checkyConsultResult) } as unknown as AIService))
+        await result.post('/api/auth/login').send({ email: admin.email, password: 'Password123!' })
+        return result
+      })()
+      const suggestion = await (db.checkyMessage.create as unknown as (args: unknown) => Promise<{ id: string }>)({
+        data: {
+          sessionId: checkySessionFixture.id,
+          role: 'CHECKY',
+          content: 'Documentar el proceso crítico\nValidar el flujo y sus responsables.',
+          category: 'REVIEW_ASPECTS',
+          basis: 'FACT',
+          evidenceIds: [],
+          insufficientData: false,
+          missingInformation: [],
+          status: 'PENDING',
+          decisionNote: null,
+          suggestedStrategyTitle: null,
+          suggestedStrategyDescription: null,
+        },
+      })
+      expect((await agent.post(`/api/checky/suggestions/${suggestion.id}/action`).send({ title: 'Documentar el proceso', description: 'Registrar el flujo y sus responsables.', priority: 'HIGH' })).status).toBe(409)
+
+      await agent.patch(`/api/checky/sessions/${checkySessionFixture.id}/messages/${suggestion.id}`).send({ status: 'ACCEPTED' })
+      const sourcePlanId = 'cmcheckyactionplan000001'
+      const sourceItemId = 'cmcheckyactionitem00001'
+      let storedPlan: Record<string, unknown> | null = null
+      let storedItem: Record<string, unknown> | null = null
+      const planDelegate = db.actionPlan as unknown as { findUnique: { mockImplementation: (implementation: (args: { where: Record<string, unknown> }) => Promise<unknown>) => unknown }; create: { mockImplementation: (implementation: (args: { data: Record<string, unknown> }) => Promise<unknown>) => unknown } }
+      planDelegate.findUnique.mockImplementation(async ({ where }) => {
+        if (!storedPlan) return null
+        const withItems = { ...storedPlan, items: storedItem ? [{ ...storedItem, ticket: { id: 'cmticketauto0000000001' } }] : [] }
+        return where.id ? withItems : withItems
+      })
+      planDelegate.create.mockImplementation(async ({ data }) => {
+        storedPlan = { ...actionPlan, ...data, id: sourcePlanId, createdBy: member, items: [] }
+        return storedPlan
+      })
+      const itemDelegate = db.actionItem as unknown as { create: { mockImplementation: (implementation: (args: { data: Record<string, unknown> }) => Promise<unknown>) => unknown } }
+      itemDelegate.create.mockImplementation(async ({ data }) => {
+        storedItem = { ...actionItem, ...data, id: sourceItemId, recommendation: null, responsible: null, ticket: { id: 'cmticketauto0000000001' } }
+        return storedItem
+      })
+
+      const created = await agent.post(`/api/checky/suggestions/${suggestion.id}/action`).send({ title: 'Documentar el proceso', description: 'Registrar el flujo y sus responsables.', priority: 'HIGH' })
+      expect(created.status).toBe(201)
+      expect(created.body.actionPlan).toMatchObject({ id: sourcePlanId, strategySource: 'CHECKY', strategySourceRef: suggestion.id })
+      expect(created.body.item).toMatchObject({ id: sourceItemId, title: 'Documentar el proceso', priority: 'HIGH' })
+      expect(created.body.ticket).toMatchObject({ actionItemId: sourceItemId })
+      expect(db.actionPlan.create).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ strategySource: 'CHECKY', strategySourceRef: suggestion.id, status: 'ACTIVE' }) }))
+      expect(db.ticket.create).toHaveBeenCalledTimes(1)
+
+      const repeated = await agent.post(`/api/checky/suggestions/${suggestion.id}/action`).send({ title: 'Otra descripción', description: 'No debe duplicar la acción.', priority: 'LOW' })
+      expect(repeated.status).toBe(200)
+      expect(repeated.body.actionPlan.id).toBe(sourcePlanId)
+      expect(db.actionPlan.create).toHaveBeenCalledTimes(1)
+      expect(db.actionItem.create).toHaveBeenCalledTimes(1)
+      expect(db.ticket.create).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not allow another suggestion category to create an action', async () => {
+      const db = makeDb()
+      const agent = request.agent(createApp(db, { consultChecky: vi.fn(async () => checkyConsultResult) } as unknown as AIService))
+      await agent.post('/api/auth/login').send({ email: admin.email, password: 'Password123!' })
+      const suggestion = await (db.checkyMessage.create as unknown as (args: unknown) => Promise<{ id: string }>)({
+        data: { sessionId: checkySessionFixture.id, role: 'CHECKY', content: 'Cruce', category: 'MISSING_CROSSES', basis: 'FACT', evidenceIds: [], insufficientData: false, missingInformation: [], status: 'ACCEPTED', decisionNote: null, suggestedStrategyTitle: null, suggestedStrategyDescription: null },
+      })
+      const response = await agent.post(`/api/checky/suggestions/${suggestion.id}/action`).send({ title: 'Acción', description: 'Descripción de la acción.', priority: 'MEDIUM' })
+      expect(response.status).toBe(400)
+      expect(db.actionPlan.create).not.toHaveBeenCalled()
+      expect(db.actionItem.create).not.toHaveBeenCalled()
+    })
+
+    it('keeps Checky action creation restricted to write roles', async () => {
+      const db = makeDb('COMPANY_USER', companyUser.id, null, company.id)
+      const agent = request.agent(createApp(db, { consultChecky: vi.fn(async () => checkyConsultResult) } as unknown as AIService))
+      await agent.post('/api/auth/login').send({ email: member.email, password: 'Password123!' })
+      const suggestion = await (db.checkyMessage.create as unknown as (args: unknown) => Promise<{ id: string }>)({
+        data: { sessionId: checkySessionFixture.id, role: 'CHECKY', content: 'Aspecto', category: 'REVIEW_ASPECTS', basis: 'FACT', evidenceIds: [], insufficientData: false, missingInformation: [], status: 'ACCEPTED', decisionNote: null, suggestedStrategyTitle: null, suggestedStrategyDescription: null },
+      })
+      const response = await agent.post(`/api/checky/suggestions/${suggestion.id}/action`).send({ title: 'Acción', description: 'Descripción de la acción.', priority: 'MEDIUM' })
+      expect(response.status).toBe(403)
+      expect(db.actionPlan.create).not.toHaveBeenCalled()
+    })
+  })
+
   describe('structured Checky strategy', () => {
     it('lets Checky return a suggested strategy for a finding', async () => {
       const service = new AIService(checkyClient(checkyConsultResult))

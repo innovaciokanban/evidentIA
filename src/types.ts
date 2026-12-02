@@ -345,6 +345,29 @@ export type CheckySession = {
   updatedAt: string
 }
 
+export type CheckyResolutionReferences = {
+  factors: Array<{ id: string; type: SWOTType; description: string; updatedAt: string }>
+  crosses: Array<{ id: string; crossType: CrossType; strategy: string | null; updatedAt: string; factor1: { id: string; type: SWOTType; description: string }; factor2: { id: string; type: SWOTType; description: string } }>
+  objectives: Array<{ id: string; title: string; status: 'DRAFT' | 'APPROVED'; updatedAt: string }>
+  indicators: Array<{ id: string; objectiveId: string; name: string | null; targetValue: string | null; deadline: string | null; updatedAt: string }>
+}
+
+export type CheckyResolutionReferenceIds = {
+  factorIds: string[]
+  crossIds: string[]
+  objectiveIds: string[]
+  indicatorIds: string[]
+}
+
+export type CheckyResolution = {
+  id: string
+  decision: 'CONFIRMED'
+  note: string | null
+  reviewedReferences: CheckyResolutionReferences
+  actor: Pick<User, 'id' | 'name' | 'email'>
+  createdAt: string
+}
+
 export type CheckyMessage = {
   id: string
   sessionId: string
@@ -359,6 +382,7 @@ export type CheckyMessage = {
   decisionNote: string | null
   suggestedStrategyTitle: string | null
   suggestedStrategyDescription: string | null
+  resolution?: CheckyResolution | null
   createdAt: string
 }
 

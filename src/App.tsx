@@ -1,7 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { api, apiUpload, apiUrl, ApiError } from './api'
-import type { ActionItem, ActionItemStatus, ActionPlan, ActionPlanStatus, AIAnalysis, AIFinding, AppNotification, CheckyCategory, CheckyFindingBasis, CheckyMessage, CheckySession, CheckySuggestionStatus, Company, CrossOrigin, CrossType, CrossWeightingCriteria, CrossWeightingCriterion, DashboardData, Diagnostic, DiagnosticStatus, DiagnosticStrategy, GoogleDriveStatus, Level, Recommendation, RecommendationStatus, RiskApproval, Role, StrategicCross, StrategyBand, StrategySource, StrategyWeighting, StrategyWeightingResponse, SWOTItem, SWOTType, Ticket, TicketAssignmentApproval, TicketEvidence, TicketHistoryEvent, TicketPriority, TicketStatus, User, WeightableStrategySource, WeightingLevel } from './types'
+import type { ActionItem, ActionItemStatus, ActionPlan, ActionPlanStatus, AIAnalysis, AIFinding, AppNotification, CheckyCategory, CheckyFindingBasis, CheckyMessage, CheckyResolutionReferenceIds, CheckySession, CheckySuggestionStatus, Company, CrossOrigin, CrossType, CrossWeightingCriteria, CrossWeightingCriterion, DashboardData, Diagnostic, DiagnosticStatus, DiagnosticStrategy, GoogleDriveStatus, Level, Recommendation, RecommendationStatus, RiskApproval, Role, StrategicCross, StrategicObjective, StrategicObjectiveSuggestionRecord, StrategyBand, StrategySource, StrategyWeighting, StrategyWeightingResponse, SWOTItem, SWOTType, Ticket, TicketAssignmentApproval, TicketEvidence, TicketHistoryEvent, TicketPriority, TicketStatus, User, WeightableStrategySource, WeightingLevel } from './types'
 import { Badge } from './components/ui/Badge'
 import { KPICard } from './components/ui/KPICard'
 import { EmptyState } from './components/ui/EmptyState'
@@ -22,7 +22,7 @@ import { WorkflowIcon } from './components/processes/ProcessIcons'
 import { TicketHistorySection } from './components/tickets/TicketHistorySection'
 import { ticketEventMeta } from './components/tickets/ticket-history-meta'
 import { StrategicObjectivesSection } from './components/strategic/StrategicObjectivesSection'
-import { diagnosticFlow, type FlowStep, type StrategicScreen } from './diagnostic-flow'
+import { diagnosticFlow, flowStepStatus, type FlowStep, type StrategicScreen } from './diagnostic-flow'
 import { calendarRelativeDate, formatCalendarDate, isCalendarDateBeforeToday } from './calendar-dates'
 import { userOptionLabel } from './user-status'
 import { canManageGoogleDrive, googleDrivePaths, googleDriveScopeLabel } from './google-drive'
@@ -1129,7 +1129,7 @@ function DiagnosticForm({ draft, setDraft, isEdit, saving, onSubmit, onClose, co
     </div>
   )}
 
-function DiagnosticDetailBase({ diagnostic, crosses, setCrosses, loadingCrosses, crossError, setCrossError, loadCrosses }: { diagnostic: Diagnostic; crosses: StrategicCross[]; setCrosses: React.Dispatch<React.SetStateAction<StrategicCross[]>>; loadingCrosses: boolean; crossError: string; setCrossError: (value: string) => void; loadCrosses: () => Promise<void> }) {
+function DiagnosticDetailBase({ diagnostic, crosses, setCrosses, loadingCrosses, crossError, setCrossError, loadCrosses, onUnsavedChange, reviewTarget, onReviewTargetConsumed, canWrite }: { diagnostic: Diagnostic; crosses: StrategicCross[]; setCrosses: React.Dispatch<React.SetStateAction<StrategicCross[]>>; loadingCrosses: boolean; crossError: string; setCrossError: (value: string) => void; loadCrosses: () => Promise<void>; onUnsavedChange?: (dirty: boolean) => void; reviewTarget?: CheckyReviewTarget | null; onReviewTargetConsumed?: () => void; canWrite: boolean }) {
   const [items, setItems] = useState<SWOTItem[]>(diagnostic.swotAnalysis?.items ?? [])
   const [itemDraft, setItemDraft] = useState<SWOTDraft>(emptySWOTDraft)
   const [editingItem, setEditingItem] = useState<SWOTItem | null>(null)
@@ -1152,15 +1152,32 @@ function DiagnosticDetailBase({ diagnostic, crosses, setCrosses, loadingCrosses,
   const [savingCross, setSavingCross] = useState(false)
   const [pendingCross, setPendingCross] = useState<{ factor1: SWOTItem | null; factor2: SWOTItem | null; strategy: string } | null>(null)
   const pendingCrossRef = useRef<HTMLDivElement | null>(null)
+  useEffect(() => { onUnsavedChange?.(showItemForm || Boolean(crossModal) || Boolean(pendingCross)) }, [crossModal, onUnsavedChange, pendingCross, showItemForm])
   useEffect(() => { if (!pendingCross) return; const timer = window.setTimeout(() => { pendingCrossRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }) }, 30); return () => window.clearTimeout(timer) }, [pendingCross])
   function startItemCreate(type: SWOTType) { setEditingItem(null); setItemDraft({ ...emptySWOTDraft, type }); setShowItemForm(true); setItemError('') }
-  function startItemEdit(item: SWOTItem) { setEditingItem(item); setItemDraft({ type: item.type, description: item.description }); setShowItemForm(true); setItemError('') }
+  const startItemEdit = useCallback((item: SWOTItem) => { setEditingItem(item); setItemDraft({ type: item.type, description: item.description }); setShowItemForm(true); setItemError('') }, [])
   async function saveItem(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); setSavingItem(true); setItemError(''); try { const payload = editingItem ? { description: itemDraft.description } : { type: itemDraft.type, description: itemDraft.description }; const result = editingItem ? await api<{ item: SWOTItem }>(`/swot/items/${editingItem.id}`, { method: 'PATCH', body: JSON.stringify(payload) }) : await api<{ item: SWOTItem }>(`/diagnostics/${diagnostic.id}/swot/items`, { method: 'POST', body: JSON.stringify(payload) }); setItems((current) => editingItem ? current.map((item) => item.id === result.item.id ? result.item : item) : [...current, result.item]); setEditingItem(null); setShowItemForm(false); setItemDraft(emptySWOTDraft) } catch (requestError) { setItemError(requestError instanceof ApiError ? requestError.message : 'No se pudo guardar el factor.') } finally { setSavingItem(false) } }
   async function removeItem(item: SWOTItem) { const relatedCrosses = crosses.filter((cross) => cross.factor1.id === item.id || cross.factor2.id === item.id); const cascadeWarning = relatedCrosses.length === 0 ? '' : relatedCrosses.length === 1 ? ' También se eliminará el cruce estratégico asociado y la ponderación de ese cruce.' : ` También se eliminarán sus ${relatedCrosses.length} cruces estratégicos asociados y las ponderaciones de esos cruces.`; const confirmed = await askConfirm({ title: 'Eliminar factor', message: `Se eliminará «${item.description}» de la matriz DOFA.${cascadeWarning} Esta acción no se puede deshacer.`, confirmLabel: 'Eliminar' }); if (!confirmed) return; try { await api(`/swot/items/${item.id}`, { method: 'DELETE' }); setItems((current) => current.filter((currentItem) => currentItem.id !== item.id)) } catch { setItemError('No se pudo eliminar el factor.') } }
   function startPendingCross(factor1: SWOTItem | null, factor2: SWOTItem | null) { setCrossError(''); setCrossFormError(''); setPendingCross((current) => (current?.strategy.trim() ? current : { factor1, factor2, strategy: '' })) }
   function cancelPendingCross() { setPendingCross(null); setCrossFormError(''); setCrossError('') }
-  function openEditCross(cross: StrategicCross) { setCrossError(''); setCrossFormError(''); setCrossDraft({ strategy: cross.strategy ?? '' }); setCrossModal({ cross }) }
+  const openEditCross = useCallback((cross: StrategicCross) => { setCrossError(''); setCrossFormError(''); setCrossDraft({ strategy: cross.strategy ?? '' }); setCrossModal({ cross }) }, [setCrossDraft, setCrossError, setCrossFormError, setCrossModal])
   function closeCrossModal() { setCrossModal(null); setCrossDraft(emptyCrossDraft); setDropTargetId(null); setDropDeniedId(null) }
+  useEffect(() => {
+    if (!reviewTarget) return
+    const timer = window.setTimeout(() => {
+      if (!canWrite) {
+        navigateToCheckyEvidence(reviewTarget.kind === 'factor' ? { kind: 'factor', id: reviewTarget.id, label: '', type: 'STRENGTH' } : { kind: 'cross', id: reviewTarget.id, label: '', crossType: 'FO', short: '', hasStrategy: false })
+      } else if (reviewTarget.kind === 'factor') {
+        const item = items.find((candidate) => candidate.id === reviewTarget.id)
+        if (item) startItemEdit(item)
+      } else {
+        const cross = crosses.find((candidate) => candidate.id === reviewTarget.id)
+        if (cross) openEditCross(cross)
+      }
+      onReviewTargetConsumed?.()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [canWrite, crosses, items, onReviewTargetConsumed, openEditCross, reviewTarget, startItemEdit])
   async function saveCross(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (!crossModal) return
@@ -1680,7 +1697,7 @@ function StrategyTasksModal({ strategy, drafts, users, error, saving, onDraftsCh
   )
 }
 
-export function StrategyWeightingScreen({ diagnostic, canValue, initialStrategies }: { diagnostic: Diagnostic; canValue: boolean; initialStrategies?: DiagnosticStrategy[] }) {
+export function StrategyWeightingScreen({ diagnostic, canValue, initialStrategies, onCompletionChange, onUnsavedChange }: { diagnostic: Diagnostic; canValue: boolean; initialStrategies?: DiagnosticStrategy[]; onCompletionChange?: (completed: boolean) => void; onUnsavedChange?: (dirty: boolean) => void }) {
   const { strategies, setStrategies, levelScores, loading, loadError, reload } = useDiagnosticStrategies(diagnostic.id, initialStrategies)
   const [drafts, setDrafts] = useState<Record<string, CrossWeightingCriteria>>({})
   const [states, setStates] = useState<Record<string, 'idle' | 'saving' | 'saved' | 'error'>>({})
@@ -1696,6 +1713,10 @@ export function StrategyWeightingScreen({ diagnostic, canValue, initialStrategie
   useEffect(() => { api<{ users: User[] }>('/users').then((result) => setUsers(result.users)).catch(() => undefined) }, [])
   const accepted = strategies
   const valued = useMemo(() => accepted.filter((strategy) => strategy.weighting), [accepted])
+  const hasUnsavedChanges = useMemo(() => accepted.some((strategy) => isWeightableStrategySource(strategy.source) && canValue && !sameCriteria(drafts[strategy.id] ?? (strategy.weighting ? criteriaOfStrategy(strategy.weighting) : neutralWeightingCriteria), strategy.weighting ? criteriaOfStrategy(strategy.weighting) : neutralWeightingCriteria)), [accepted, canValue, drafts])
+  useEffect(() => { onCompletionChange?.(accepted.length > 0 && valued.length === accepted.length) }, [accepted.length, onCompletionChange, valued.length])
+  useEffect(() => { onUnsavedChange?.(hasUnsavedChanges) }, [hasUnsavedChanges, onUnsavedChange])
+  useEffect(() => () => { onUnsavedChange?.(false) }, [onUnsavedChange])
   const unweighted = useMemo(() => accepted.filter((strategy) => !strategy.weighting), [accepted])
   // Avance global de tareas: solo las estrategias que ya están ponderadas (mismo `valued` del
   // indicador "Ponderadas"), sumando tareas reales; nunca el promedio de los porcentajes.
@@ -2251,17 +2272,52 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
   // que la etapa vigente se compone de la etapa mas la subpantalla: si no hay ninguna abierta, la
   // propia matriz DOFA. Es el mismo valor que usan el indicador y los botones de "volver".
   const [subScreen, setSubScreen] = useState<StrategicScreen | null>(null)
+  const [completedFlowSteps, setCompletedFlowSteps] = useState<Set<FlowStep>>(new Set())
+  const [hasUnsavedFlowChanges, setHasUnsavedFlowChanges] = useState(false)
+  const [focusedActionPlanId, setFocusedActionPlanId] = useState<string | null>(null)
+  const [checkyReviewTarget, setCheckyReviewTarget] = useState<CheckyReviewTarget | null>(null)
+  const [focusedObjectiveId, setFocusedObjectiveId] = useState<string | null>(null)
+  const [focusedIndicatorObjectiveId, setFocusedIndicatorObjectiveId] = useState<string | null>(null)
+  const updateFlowCompletion = useCallback((key: FlowStep, completed: boolean) => {
+    setCompletedFlowSteps((current) => {
+      const next = new Set(current)
+      if (completed) next.add(key)
+      else next.delete(key)
+      return next
+    })
+  }, [])
+  const onWeightingCompletionChange = useCallback((completed: boolean) => updateFlowCompletion('ponderacion', completed), [updateFlowCompletion])
+  const onObjectivesCompletionChange = useCallback((completed: boolean) => updateFlowCompletion('objetivos', completed), [updateFlowCompletion])
   function setDiagStage(next: DiagStage) { setSubScreen(null); onStageChange(next) }
   // La etapa vigente es la unica que decide que pantalla se muestra. Cuando el analisis esta en una
   // seccion que no pertenece al recorrido (recomendaciones o planes de accion) no hay ninguna.
   const activeFlow: FlowStep | null = diagStage === 'diagnostico' ? 'diagnostico' : diagStage === 'dofa' ? subScreen ?? 'dofa' : null
-  const activeIndex = activeFlow ? diagnosticFlow.findIndex((step) => step.key === activeFlow) : -1
   // Un solo recorrido: elegir una etapa del indicador deja el analisis en esa etapa y cierra la
   // subpantalla anterior, en vez de abrir un segundo indicador dentro de la matriz DOFA.
   function goToFlowStep(key: FlowStep) {
+    if (hasUnsavedFlowChanges && !window.confirm('Tienes cambios sin guardar en Ponderación. ¿Quieres salir sin guardarlos?')) return
+    setHasUnsavedFlowChanges(false)
     if (key === 'diagnostico' || key === 'dofa') setDiagStage(key)
     else { setSubScreen(key); onStageChange('dofa') }
     window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
+  function reviewCheckyFactor(factorId: string) {
+    setCheckyReviewTarget({ kind: 'factor', id: factorId })
+    goToFlowStep('dofa')
+  }
+  function reviewCheckyCross(crossId: string) {
+    setCheckyReviewTarget({ kind: 'cross', id: crossId })
+    goToFlowStep('dofa')
+  }
+  function reviewCheckySmart(objectiveId?: string) {
+    setFocusedObjectiveId(objectiveId ?? null)
+    setFocusedIndicatorObjectiveId(null)
+    goToFlowStep('objetivos')
+  }
+  function reviewCheckyIndicators(objectiveId?: string) {
+    setFocusedIndicatorObjectiveId(objectiveId ?? null)
+    setFocusedObjectiveId(objectiveId ?? null)
+    goToFlowStep('objetivos')
   }
   const [analysis, setAnalysis] = useState<AIAnalysis | null>(null)
   const [analysisLoading, setAnalysisLoading] = useState(true)
@@ -2310,20 +2366,14 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
   async function importRecommendations() { if (importing) return; setImporting(true); setRecError(''); try { await api(`/diagnostics/${diagnostic.id}/recommendations/import`, { method: 'POST' }); await loadRecommendations() } catch (requestError) { setRecError(requestError instanceof ApiError ? requestError.message : 'No se pudo importar.') } finally { setImporting(false) } }
   async function setRecommendationStatus(recommendation: Recommendation, status: RecommendationStatus) { setRecError(''); try { const result = await api<{ recommendation: Recommendation }>(`/recommendations/${recommendation.id}`, { method: 'PATCH', body: JSON.stringify({ status }) }); setRecommendations((current) => current.map((item) => item.id === result.recommendation.id ? result.recommendation : item)); if (status === 'ACCEPTED') { setCreateActionFor(result.recommendation); setDiagStage('planes') } } catch (requestError) { setRecError(requestError instanceof ApiError ? requestError.message : 'No se pudo actualizar.') } }
   const swotItemCount = diagnostic.swotAnalysis?.items.length ?? 0
-  // El avance real de cada etapa se lee de los datos que ya estan cargados, y las dos ultimas se
-  // marcan como completadas al haberlas superado, que es el criterio que ya usaba el indicador
-  // interior. Asi ninguna etapa pierde su estado al navegar.
-  const isFlowDone = (key: FlowStep, index: number) => {
+  // El avance real de cada etapa se lee de los datos guardados o cargados por su propia pantalla.
+  // Navegar no cambia este estado: solo cambia la vista activa.
+  const isFlowDone = (key: FlowStep) => {
     if (key === 'diagnostico') return diagnostic.status !== 'DRAFT'
     if (key === 'dofa') return swotItemCount > 0
-    return index < activeIndex
+    if (key === 'checky') return Boolean(analysis && !analysis.stale)
+    return completedFlowSteps.has(key)
   }
-  // El indicador deja volver a cualquier etapa ya alcanzada y avanzar solo a la siguiente, que es
-  // justo lo que ofrecen los botones del final de cada pantalla: saltarse mas de una sigue sin ser
-  // posible. Desde una seccion ajena al recorrido se habilita el tramo inicial, porque el analisis
-  // guardado es lo que marca hasta donde se puede llegar.
-  const furthestIndex = activeIndex >= 0 ? activeIndex : analysis ? 3 : 2
-  const isFlowReachable = (index: number) => index <= furthestIndex + 1
   return (
     <div className="diag-page">
       {(activeFlow === 'checky' || activeFlow === 'ponderacion') && <img className="checky-floating-avatar" src={checkyImage} alt="" aria-hidden="true" />}
@@ -2345,12 +2395,12 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
           </div>
         </div>
       </header>
-      <ol className="diag-stepper">{diagnosticFlow.map((step, index) => {
-        const isDone = isFlowDone(step.key, index)
-        const isCurrent = step.key === activeFlow
-        const isReachable = isFlowReachable(index)
-        return <li key={step.key} className={`${isDone ? 'done' : isCurrent ? 'current' : ''}${isCurrent ? ' viewing' : ''}`}><button type="button" className="diag-step-btn" disabled={!isReachable} onClick={() => goToFlowStep(step.key)}><span className="diag-step-dot">{isDone ? '✓' : index + 1}</span><span className="diag-step-label">{step.label}</span></button></li>
-      })}</ol>
+      <ol className="diag-stepper" aria-label="Etapas del análisis estratégico">{diagnosticFlow.map((step, index) => {
+         const isDone = isFlowDone(step.key)
+         const isCurrent = step.key === activeFlow
+         const status = flowStepStatus(isCurrent, isDone)
+         return <li key={step.key} className={`${status}${isCurrent ? ' viewing' : ''}${isDone ? ' done' : ''}`} data-step-state={status}><button type="button" className="diag-step-btn" aria-current={isCurrent ? 'step' : undefined} onClick={() => goToFlowStep(step.key)}><span className="diag-step-dot">{isDone ? '✓' : index + 1}</span><span className="diag-step-label">{step.label}</span></button></li>
+       })}</ol>
       <section className={`diag-stage${activeFlow === 'diagnostico' ? ' active' : ''}`}>
         <section className="diag-card diag-info-card">
           <div className="diag-card-head"><h3>INFORMACIÓN GENERAL</h3><button className="button secondary small-button" onClick={onEdit}>Editar</button></div>
@@ -2369,7 +2419,7 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
         <div className="diag-next"><button className="button primary" onClick={() => goToFlowStep('dofa')}>Siguiente: Matriz DOFA →</button></div>
       </section>
       <section className={`diag-stage${activeFlow === 'dofa' ? ' active' : ''}`}>
-        <DiagnosticDetailBase diagnostic={diagnostic} crosses={crosses} setCrosses={setCrosses} loadingCrosses={loadingCrosses} crossError={crossError} setCrossError={setCrossError} loadCrosses={loadCrosses} />
+         <DiagnosticDetailBase diagnostic={diagnostic} crosses={crosses} setCrosses={setCrosses} loadingCrosses={loadingCrosses} crossError={crossError} setCrossError={setCrossError} loadCrosses={loadCrosses} onUnsavedChange={setHasUnsavedFlowChanges} reviewTarget={checkyReviewTarget} onReviewTargetConsumed={() => setCheckyReviewTarget(null)} canWrite={canValue} />
         <div className="diag-next">
           {/* No hay una etapa de análisis entre la matriz y Checky: Checky genera la lectura estratégica
               la primera vez que se le consulta, así que el botón solo abre su pantalla. */}
@@ -2378,8 +2428,8 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
       </section>
       {activeFlow === 'checky' && (
         <section className="diag-stage active">
-          
-          <CheckyPanel diagnostic={diagnostic} items={diagnostic.swotAnalysis?.items ?? []} analysis={analysis} analysisLoading={analysisLoading} analysisError={analysisError} onCrossCreated={refreshCrosses} onConsulted={loadAnalysis} />
+          {swotItemCount === 0 && <div className="diag-context-notice" role="status"><strong>Checky puede abrirse desde ahora.</strong> Agrega factores en la Matriz DOFA para que su revisión tenga más contexto.</div>}
+           <CheckyPanel diagnostic={diagnostic} items={diagnostic.swotAnalysis?.items ?? []} analysis={analysis} analysisLoading={analysisLoading} analysisError={analysisError} canWrite={canValue} onCrossCreated={refreshCrosses} onConsulted={loadAnalysis} onReviewFactor={reviewCheckyFactor} onReviewCross={reviewCheckyCross} onReviewSmart={reviewCheckySmart} onReviewIndicators={reviewCheckyIndicators} onOpenActionPlan={(actionPlanId) => { setFocusedActionPlanId(actionPlanId); setDiagStage('planes') }} />
           <div className="diag-nav">
             <button className="button secondary" onClick={() => goToFlowStep('dofa')}>← Volver a Matriz DOFA</button>
             <button className="button primary" onClick={() => goToFlowStep('ponderacion')}>Ponderar estrategias →</button>
@@ -2388,8 +2438,8 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
       )}
       {activeFlow === 'ponderacion' && (
         <section className="diag-stage active">
-          
-          <StrategyWeightingScreen diagnostic={diagnostic} canValue={canValue} />
+          {!analysis && <div className="diag-context-notice" role="status"><strong>Ponderación está disponible.</strong> Las estrategias aceptadas en Checky aparecerán aquí; si todavía no hay ninguna, puedes volver a ese paso sin perder tus datos guardados.</div>}
+          <StrategyWeightingScreen diagnostic={diagnostic} canValue={canValue} onCompletionChange={onWeightingCompletionChange} onUnsavedChange={setHasUnsavedFlowChanges} />
           <div className="diag-nav">
             <button className="button secondary" onClick={() => goToFlowStep('checky')}>← Volver a Checky</button>
             <button className="button primary" onClick={() => goToFlowStep('objetivos')}>Objetivos SMART →</button>
@@ -2398,7 +2448,7 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
       )}
       {activeFlow === 'objetivos' && (
         <section className="diag-stage active">
-          <StrategicObjectivesSection diagnosticId={diagnostic.id} companyId={diagnostic.companyId} canWrite={canValue} />
+           <StrategicObjectivesSection diagnosticId={diagnostic.id} companyId={diagnostic.companyId} canWrite={canValue} initialExpandedId={focusedObjectiveId} initialIndicatorObjectiveId={focusedIndicatorObjectiveId} onInitialIndicatorConsumed={() => setFocusedIndicatorObjectiveId(null)} onCompletionChange={onObjectivesCompletionChange} onUnsavedChange={setHasUnsavedFlowChanges} />
           <div className="diag-nav">
             <button className="button secondary" onClick={() => goToFlowStep('ponderacion')}>← Volver a Ponderación</button>
           </div>
@@ -2413,7 +2463,7 @@ function DiagnosticDetail({ diagnostic, user, onBack, onEdit, onDelete, stage, o
         <div className="diag-next"><button className="button primary" onClick={() => setDiagStage('planes')}>Siguiente: Plan de acción →</button></div>
       </section>
       <section className={`diag-stage${diagStage === 'planes' ? ' active' : ''}`}>
-         <div className={user.role === 'COMPANY_USER' ? 'action-plans-readonly' : undefined}><ActionPlansUserContext.Provider value={user}><ActionPlansPanel diagnostic={diagnostic} recommendations={recommendations} createActionFor={createActionFor} onCreateActionClose={() => setCreateActionFor(null)} /></ActionPlansUserContext.Provider></div>
+          <div className={user.role === 'COMPANY_USER' ? 'action-plans-readonly' : undefined}><ActionPlansUserContext.Provider value={user}><ActionPlansPanel diagnostic={diagnostic} recommendations={recommendations} createActionFor={createActionFor} onCreateActionClose={() => setCreateActionFor(null)} focusPlanId={focusedActionPlanId} onFocusPlanConsumed={() => setFocusedActionPlanId(null)} /></ActionPlansUserContext.Provider></div>
       </section>
     </div>
   )}
@@ -2484,7 +2534,7 @@ function RecommendationsPanel({ analysis, recommendations, onImport, onSetStatus
     </section>
   )}
 
-function ActionPlansPanel({ diagnostic, recommendations, createActionFor, onCreateActionClose }: { diagnostic: Diagnostic; recommendations: Recommendation[]; createActionFor: Recommendation | null; onCreateActionClose: () => void }) {
+function ActionPlansPanel({ diagnostic, recommendations, createActionFor, onCreateActionClose, focusPlanId, onFocusPlanConsumed }: { diagnostic: Diagnostic; recommendations: Recommendation[]; createActionFor: Recommendation | null; onCreateActionClose: () => void; focusPlanId?: string | null; onFocusPlanConsumed?: () => void }) {
   const [plans, setPlans] = useState<ActionPlan[]>([])
   const [users, setUsers] = useState<User[]>([])
   const [loading, setLoading] = useState(true)
@@ -2517,6 +2567,20 @@ function ActionPlansPanel({ diagnostic, recommendations, createActionFor, onCrea
   useEffect(() => { const timer = window.setTimeout(() => { void loadPlans() }, 0); return () => window.clearTimeout(timer) }, [loadPlans])
   useEffect(() => { api<{ users: User[] }>('/users').then((result) => setUsers(result.users)).catch(() => undefined) }, [])
   useEffect(() => { if (createActionFor) { setRecActionDraft({ ...emptyItemDraft, recommendationId: createActionFor.id }); setModalPlanDraft(emptyPlanDraft); setRecActionPlanId(''); setRecActionError('') } }, [createActionFor])
+  useEffect(() => {
+    if (loading || plans.length === 0) return
+    const cards = Array.from(document.querySelectorAll<HTMLElement>('.plans-panel .plan-card'))
+    cards.forEach((card, index) => {
+      const plan = plans[index]
+      if (plan) card.dataset.actionPlanId = plan.id
+    })
+    if (!focusPlanId) return
+    const timer = window.setTimeout(() => {
+      document.querySelector<HTMLElement>(`.plans-panel .plan-card[data-action-plan-id="${focusPlanId}"]`)?.scrollIntoView({ behavior: 'smooth', block: 'center' })
+      onFocusPlanConsumed?.()
+    }, 0)
+    return () => window.clearTimeout(timer)
+  }, [focusPlanId, loading, onFocusPlanConsumed, plans])
   async function savePlan(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); setSavingPlan(true); setError(''); try { await api(`/diagnostics/${diagnostic.id}/action-plans`, { method: 'POST', body: JSON.stringify(planDraft) }); setShowPlanForm(false); setPlanDraft(emptyPlanDraft); await loadPlans() } catch (requestError) { setError(requestError instanceof ApiError ? requestError.message : 'No se pudo crear el plan.') } finally { setSavingPlan(false) } }
   async function saveItem(event: React.FormEvent<HTMLFormElement>) { event.preventDefault(); if (!itemFormFor) return; setSavingItem(true); setError(''); try { const payload = { ...itemDraft, recommendationId: itemDraft.recommendationId || null, responsibleId: itemDraft.responsibleId || null, dueDate: itemDraft.dueDate || null }; await api(`/action-plans/${itemFormFor}/items`, { method: 'POST', body: JSON.stringify(payload) }); setItemFormFor(null); setItemDraft(emptyItemDraft); await loadPlans() } catch (requestError) { setError(requestError instanceof ApiError ? requestError.message : 'No se pudo agregar la acción.') } finally { setSavingItem(false) } }
   async function updateItem(item: ActionItem, patch: { status?: ActionItemStatus; responsibleId?: string | null; priority?: Level }) { setError(''); try { const payload = patch.responsibleId !== undefined ? { ...patch, responsibleId: patch.responsibleId || null } : patch; await api(`/action-items/${item.id}`, { method: 'PATCH', body: JSON.stringify(payload) }); await loadPlans() } catch (requestError) { setError(requestError instanceof ApiError ? requestError.message : 'No se pudo actualizar la acción.') } }
@@ -2591,15 +2655,6 @@ function AiDiagnosis({ summary, text: _text, items }: { summary: string; text: s
   )
 }
 
-/** Divide el texto de la inferencia en un resumen breve y su resto, sin alterar el contenido. */
-function splitInference(text: string, limit = 120): { brief: string; rest: string } {
-  const clean = text.trim()
-  if (clean.length <= limit) return { brief: clean, rest: '' }
-  const cut = clean.lastIndexOf(' ', limit)
-  const head = clean.slice(0, cut > 70 ? cut : limit)
-  return { brief: `${head}…`, rest: clean.slice(head.length).trim() }
-}
-
 /** De dónde sale la inferencia, con las palabras del factor y no con su id.
  *
  *  Reutiliza el bloque de evidencia que ya usa Checky en lugar de inventar otro: mismo aspecto, misma
@@ -2618,50 +2673,51 @@ function AiFindingEvidence({ finding }: { finding: AIFinding }) {
     return list
   }, []), [finding])
   if (refs.length === 0) return (
-    <div className="checky-evidence">
-      <span className="checky-evidence-label">Derivada de:</span>
+    <section className="checky-evidence ai-finding-evidence">
+      <span className="checky-evidence-label">Factores DOFA relacionados</span>
       <p className="checky-evidence-empty">No se encontró evidencia trazable en la matriz actual.</p>
-    </div>
+    </section>
   )
   return (
-    <div className="checky-evidence">
-      <span className="checky-evidence-label">Derivada de:</span>
-      <ul>
+    <section className="checky-evidence ai-finding-evidence">
+      <span className="checky-evidence-label">Factores DOFA relacionados</span>
+      <ul className="ai-finding-factor-list">
         {refs.map((ref) => (
           <li key={ref.id}>
-            <button type="button" className={`checky-evidence-chip ${ref.kind}`} onClick={() => setHint(navigateToCheckyEvidence(ref).hint)}>
+            <button type="button" className={`checky-evidence-chip ${ref.kind} ${ref.type.toLowerCase()}`} onClick={() => setHint(navigateToCheckyEvidence(ref).hint)}>
               <span className="checky-evidence-icon" aria-hidden="true">◻</span>
-              <span className="checky-evidence-text">{ref.label}</span>
-              <span className="checky-evidence-go" aria-hidden="true">→</span>
+              <span className="ai-finding-factor-copy"><strong>{swotTypeLabels[ref.type]}</strong><span>{ref.label.replace(`${swotTypeLabels[ref.type]}: `, '')}</span></span>
+              <span className="checky-evidence-go" aria-hidden="true">↗</span>
             </button>
           </li>
         ))}
       </ul>
       {hint && <p className="checky-evidence-hint">{hint}</p>}
-    </div>
+    </section>
   )
 }
 
-function AiFindingCard({ entry }: { entry: AIFinding }) {
-  const [open, setOpen] = useState(false)
+export function AiFindingCard({ entry, index }: { entry: AIFinding; index: number }) {
   const basis = entry.basis
-  const { brief, rest } = splitInference(entry.finding)
   const interpretation = entry.interpretation?.trim() ?? ''
-  const expandable = rest.length > 0
   return (
-    <article className={`ai-finding ${basis.toLowerCase()}${open ? ' open' : ''}`}>
-      <p className="detail-label">Conclusión principal</p>
-      <div className="ai-finding-head">
-        <span className={`ai-finding-tag ${basis.toLowerCase()}`}>{aiBasisCopy[basis].label}</span>
-        <p className="ai-finding-summary">{brief}</p>
-        {expandable && <button type="button" className="link-toggle ai-finding-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? 'Ocultar' : 'Ver completo'}<span className="ai-finding-chevron" aria-hidden="true">▾</span></button>}
-      </div>
+    <article className={`ai-finding ${basis.toLowerCase()}`}>
+      <header className="ai-finding-card-head">
+        <span className="ai-finding-number" aria-hidden="true">{String(index + 1).padStart(2, '0')}</span>
+        <div>
+          <p className="ai-finding-kicker">Inferencia estratégica</p>
+          <h5>{aiBasisCopy[basis].label}</h5>
+        </div>
+      </header>
+      <section className="ai-finding-section ai-finding-conclusion">
+        <p className="ai-finding-section-label">Conclusión principal</p>
+        <p className="ai-finding-detail">{entry.finding}</p>
+      </section>
       <AiFindingEvidence finding={entry} />
-      <div className="ai-finding-interpretation">
-        <p className="detail-label">Interpretación:</p>
+      <section className="ai-finding-section ai-finding-interpretation">
+        <p className="ai-finding-section-label">Interpretación de Checky</p>
         <p className="ai-finding-detail">{interpretation || 'No disponible en esta lectura; actualiza el análisis con Checky para regenerarla.'}</p>
-      </div>
-      {expandable && <div className="ai-finding-body"><div><p className="ai-finding-detail">{rest}</p></div></div>}
+      </section>
     </article>
   )
 }
@@ -2677,7 +2733,7 @@ function AiFindingGroup({ basis, findings, heading }: { basis: AIFinding['basis'
         <p>{copy.note}</p>
       </div>
       <div className="ai-group-list">
-        {findings.map((item, index) => <AiFindingCard key={`${item.finding}-${index}`} entry={item} />)}
+         {findings.map((item, index) => <AiFindingCard key={`${item.finding}-${index}`} entry={item} index={index} />)}
       </div>
     </section>
   )
@@ -2702,10 +2758,13 @@ function AiFindings({ findings }: { findings: AIFinding[] }) {
 }
 
 type CheckyStatus = 'idle' | 'loading' | 'success' | 'error' | 'insufficientData'
+type CheckyActionDraft = { title: string; description: string; priority: Level; responsibleId: string; dueDate: string }
+const emptyCheckyActionDraft: CheckyActionDraft = { title: '', description: '', priority: 'MEDIUM', responsibleId: '', dueDate: '' }
+type CheckyReviewTarget = { kind: 'factor' | 'cross'; id: string }
 
 type CheckyFactorRef = { kind: 'factor'; id: string; label: string; type: SWOTType }
 
-type CheckyCrossRef = { kind: 'cross'; id: string; label: string; crossType: CrossType; short: string }
+type CheckyCrossRef = { kind: 'cross'; id: string; label: string; crossType: CrossType; short: string; hasStrategy: boolean }
 
 type CheckyUnknownRef = { kind: 'unknown'; id: string; label: string }
 
@@ -2716,7 +2775,7 @@ const checkyCategoryOrder: CheckyCategory[] = ['REVIEW_ASPECTS', 'MISSING_CROSSE
 type CheckyCategoryVisual = { label: string; icon: string; tone: string; relevance: Level }/** `relevance` es una lectura derivada de la categoría, no una prioridad asignada por la IA: el contrato de Checky no incluye ese campo. */
 
 const checkyCategoryVisuals: Record<CheckyCategory, CheckyCategoryVisual> = {
-  REVIEW_ASPECTS: { label: 'Aspectos a revisar', icon: '◎', tone: 'review', relevance: 'HIGH' },
+  REVIEW_ASPECTS: { label: 'Recomendaciones de mejora estratégica', icon: '◎', tone: 'review', relevance: 'HIGH' },
   MISSING_CROSSES: { label: 'Cruces potenciales', icon: '◇', tone: 'missing', relevance: 'HIGH' },
   UNRELATED_FACTORS: { label: 'Factores poco relacionados', icon: '⊘', tone: 'unrelated', relevance: 'MEDIUM' },
   STRENGTHEN_STRATEGIES: { label: 'Estrategias a fortalecer', icon: '↑', tone: 'strategy', relevance: 'MEDIUM' },
@@ -2759,7 +2818,7 @@ function checkyEvidenceRefs(evidenceIds: string[], items: SWOTItem[], crosses: S
       // El id corto queda como dato técnico en el `title` para quien necesite localizarlo, pero lo
       // que se lee es la combinación: "Debilidad: X + Oportunidad: Y" dice más que "Cruce DO · #A1B2C3".
       const label = `${swotTypeLabels[cross.factor1.type]}: ${cross.factor1.description} + ${swotTypeLabels[cross.factor2.type]}: ${cross.factor2.description}`
-      return { kind: 'cross', id, label, crossType: cross.crossType, short: `#${cross.id.slice(-6).toUpperCase()}` }
+      return { kind: 'cross', id, label, crossType: cross.crossType, short: `#${cross.id.slice(-6).toUpperCase()}`, hasStrategy: Boolean(cross.strategy?.trim()) }
     }
     return { kind: 'unknown', id, label: 'Referencia no disponible' }
   })}
@@ -3043,13 +3102,70 @@ function CheckyMissingCrossCard({ finding, refs, byCode, status, busy, onAccept,
     </article>
   )}
 
-function CheckyFindingCard({ finding, refs, byCode, status, busy, onAccept, onReject }: { finding: CheckyMessage; refs: CheckyEvidenceRef[]; byCode: Map<string, SWOTItem>; status: CheckySuggestionStatus; busy: boolean; onAccept: () => void; onReject: () => void }) {
+function CheckyLinkedAction({ actionPlan, onOpenAction }: { actionPlan: ActionPlan; onOpenAction: () => void }) {
+  const action = actionPlan.items[0]
+  if (!action) return null
+  const allCompleted = actionPlan.items.every((item) => item.status === 'COMPLETED')
+  const status = checkyActionStatusVisuals[allCompleted ? 'COMPLETED' : action.status]
+  const stateLabel = allCompleted ? 'Resuelta' : action.status === 'CANCELLED' ? 'Cancelada' : 'Acción creada'
+  const dueDate = action.dueDate ? new Date(action.dueDate).toLocaleDateString('es-CO', { day: '2-digit', month: 'short', year: 'numeric' }) : 'Sin fecha límite'
+  return (
+    <section className="checky-linked-action" aria-label="Acción de mejora vinculada">
+      <div className="checky-linked-action-head">
+        <div>
+          <p className="checky-section-label">Acción de mejora vinculada</p>
+          <strong>{stateLabel}</strong>
+        </div>
+        <span className={`checky-action-status ${status.className}`}>{status.label}</span>
+      </div>
+      <p className="checky-linked-action-title">{action.title}</p>
+      <dl className="checky-linked-action-meta">
+        <div><dt>Responsable</dt><dd>{action.responsible?.name ?? 'Sin responsable'}</dd></div>
+        <div><dt>Prioridad</dt><dd>{recPriorityLabel[action.priority]}</dd></div>
+        <div><dt>Fecha límite</dt><dd>{dueDate}</dd></div>
+      </dl>
+      <button type="button" className="button secondary small-button checky-linked-action-button" onClick={onOpenAction}>Ver acción vinculada <span aria-hidden="true">→</span></button>
+    </section>
+  )
+}
+
+function CheckyConfirmedResolution({ finding, onConfirm }: { finding: CheckyMessage; onConfirm?: () => void }) {
+  if (!finding.resolution) return onConfirm ? <button type="button" className="button secondary small-button checky-resolution-button" onClick={onConfirm}>Confirmar resolución <span aria-hidden="true">✓</span></button> : null
+  const resolution = finding.resolution
+  return <section className="checky-confirmed-resolution" aria-label="Resolución confirmada"><div><p className="checky-section-label">Resolución confirmada</p><strong>{resolution.actor.name}</strong><span>{new Date(resolution.createdAt).toLocaleString('es-CO', { dateStyle: 'medium', timeStyle: 'short' })}</span></div>{resolution.note && <p>{resolution.note}</p>}</section>
+}
+
+function CheckyRecordActions({ refs, canWrite, hasSmartRecords, hasObjectives, onReviewFactor, onReviewCross, onReviewSmart, onReviewIndicators }: { refs: CheckyEvidenceRef[]; canWrite: boolean; hasSmartRecords: boolean; hasObjectives: boolean; onReviewFactor: (factorId: string) => void; onReviewCross: (crossId: string) => void; onReviewSmart: (objectiveId?: string) => void; onReviewIndicators: () => void }) {
+  const factors = refs.filter((ref): ref is CheckyFactorRef => ref.kind === 'factor')
+  const crosses = refs.filter((ref): ref is CheckyCrossRef => ref.kind === 'cross')
+  if (factors.length === 0 && crosses.length === 0 && !hasSmartRecords) return null
+  return (
+    <section className="checky-record-actions" aria-label="Acciones sobre registros relacionados">
+      <div>
+        <p className="checky-section-label">Revisar registros relacionados</p>
+        <p className="checky-record-actions-note">Estos botones solo abren el registro. Los cambios se aplican únicamente al confirmar el formulario.</p>
+      </div>
+      <div className="checky-record-actions-list">
+        {factors.map((factor) => <button type="button" className="button secondary small-button" key={factor.id} onClick={() => onReviewFactor(factor.id)}>{canWrite ? 'Revisar / editar factor DOFA' : 'Revisar factor DOFA'} <span aria-hidden="true">→</span></button>)}
+        {crosses.map((cross) => <button type="button" className="button secondary small-button" key={cross.id} onClick={() => onReviewCross(cross.id)}>{canWrite ? (cross.hasStrategy ? 'Reformular estrategia' : 'Definir estrategia') : 'Revisar estrategia'} <span aria-hidden="true">→</span></button>)}
+        {hasSmartRecords && <button type="button" className="button secondary small-button" onClick={() => onReviewSmart()}>{hasObjectives ? 'Revisar objetivos SMART' : 'Revisar propuesta SMART'} <span aria-hidden="true">→</span></button>}
+        {canWrite && hasObjectives && <button type="button" className="button secondary small-button" onClick={onReviewIndicators}>Crear o vincular indicadores <span aria-hidden="true">→</span></button>}
+      </div>
+    </section>
+  )
+}
+
+function CheckyFindingCard({ finding, refs, byCode, status, busy, onAccept, onReject, actionPlan, onCreateAction, onOpenAction, canWrite, hasSmartRecords, hasObjectives, actionResolved, onConfirmResolution, onReviewFactor, onReviewCross, onReviewSmart, onReviewIndicators }: { finding: CheckyMessage; refs: CheckyEvidenceRef[]; byCode: Map<string, SWOTItem>; status: CheckySuggestionStatus; busy: boolean; onAccept: () => void; onReject: () => void; actionPlan: ActionPlan | null; onCreateAction: () => void; onOpenAction: () => void; canWrite: boolean; hasSmartRecords: boolean; hasObjectives: boolean; actionResolved: boolean; onConfirmResolution: () => void; onReviewFactor: (factorId: string) => void; onReviewCross: (crossId: string) => void; onReviewSmart: (objectiveId?: string) => void; onReviewIndicators: () => void }) {
   const [open, setOpen] = useState(false)
   const { title, detail } = splitCheckyContent(finding.content)
+  const isReview = finding.category === 'REVIEW_ASPECTS'
+  const recommendedTitle = finding.suggestedStrategyTitle ? checkyReadable(finding.suggestedStrategyTitle, byCode) : ''
+  const recommendedDescription = finding.suggestedStrategyDescription ? checkyReadable(finding.suggestedStrategyDescription, byCode) : ''
   return (
     <article className="checky-card">
       <header className="checky-card-head">
         <div>
+          {isReview && <p className="checky-card-kicker">Recomendación de mejora estratégica</p>}
           <h4>{checkyReadable(title, byCode)}</h4>
           <div className="checky-card-badges">
             <span className={`level-pill ${checkyCategoryVisuals[finding.category!].relevance.toLowerCase()}`} title="Relevancia derivada de la categoría del hallazgo">Relevancia {checkyCategoryVisuals[finding.category!].relevance === 'HIGH' ? 'alta' : checkyCategoryVisuals[finding.category!].relevance === 'MEDIUM' ? 'media' : 'baja'}</span>
@@ -3057,15 +3173,73 @@ function CheckyFindingCard({ finding, refs, byCode, status, busy, onAccept, onRe
           </div>
         </div>
       </header>
-      <p className="checky-card-detail">{checkyReadable(detail, byCode)}</p>
+      {isReview ? (
+        <div className="checky-review-sections">
+          <section className="checky-review-section situation">
+            <p className="checky-section-label">Situación identificada</p>
+            <p className="checky-card-detail">{checkyReadable(detail, byCode) || 'Checky identificó este aspecto a considerar antes de avanzar.'}</p>
+          </section>
+          <section className="checky-review-section action">
+            <p className="checky-section-label">Acción recomendada</p>
+            {recommendedTitle && <h5>{recommendedTitle}</h5>}
+            <p className="checky-card-detail">{recommendedDescription || 'Define una acción concreta para atender esta situación y llevarla a seguimiento.'}</p>
+          </section>
+        </div>
+      ) : <p className="checky-card-detail">{checkyReadable(detail, byCode)}</p>}
       <div className="checky-card-foot">
         <button type="button" className="checky-review-btn" aria-expanded={open} onClick={() => setOpen((current) => !current)}>{open ? 'Ocultar evidencia' : 'Revisar'} <span aria-hidden="true">▾</span></button>
         <CheckyBasisBadge basis={finding.basis ?? 'INFERENCE'} />
       </div>
       {open && <CheckyEvidence refs={refs} />}
+      <CheckyRecordActions refs={refs} canWrite={canWrite} hasSmartRecords={hasSmartRecords} hasObjectives={hasObjectives} onReviewFactor={onReviewFactor} onReviewCross={onReviewCross} onReviewSmart={onReviewSmart} onReviewIndicators={onReviewIndicators} />
       <CheckyDecisionActions status={status} busy={busy} onAccept={onAccept} onReject={onReject} />
+      {isReview && status === 'ACCEPTED' && (actionPlan?.items[0]
+         ? <CheckyLinkedAction actionPlan={actionPlan} onOpenAction={onOpenAction} />
+         : canWrite && <button type="button" className="button primary small-button checky-action-button" onClick={onCreateAction} disabled={busy}>Crear acción de mejora <span aria-hidden="true">→</span></button>)}
+      {isReview && status === 'ACCEPTED' && !actionResolved && <CheckyConfirmedResolution finding={finding} onConfirm={canWrite ? onConfirmResolution : undefined} />}
     </article>
   )}
+
+function CheckyActionForm({ finding, byCode, users, draft, setDraft, saving, error, onSubmit, onClose }: { finding: CheckyMessage; byCode: Map<string, SWOTItem>; users: User[]; draft: CheckyActionDraft; setDraft: React.Dispatch<React.SetStateAction<CheckyActionDraft>>; saving: boolean; error: string; onSubmit: (event: React.FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
+  const { title: findingTitle, detail: findingDetail } = splitCheckyContent(finding.content)
+  const readableTitle = checkyReadable(findingTitle, byCode)
+  const readableDetail = checkyReadable(findingDetail, byCode)
+  return (
+    <div className="drawer-backdrop centered-backdrop">
+      <form className="drawer centered-modal company-modal" onSubmit={onSubmit}>
+        <div className="company-modal-header">
+          <div className="company-modal-icon">✓</div>
+          <div className="company-modal-title">
+            <p className="eyebrow">ASPECTO A REVISAR</p>
+            <h2>Crear acción</h2>
+            <p className="company-modal-subtitle">Convierte la sugerencia aceptada en una actividad ejecutable.</p>
+          </div>
+          <button type="button" className="icon-button" onClick={onClose}>×</button>
+        </div>
+        <div className="modal-plan-empty">
+          <strong>{readableTitle}</strong>
+          {readableDetail && <p>{readableDetail}</p>}
+        </div>
+        {error && <div className="form-error" role="alert">{error}</div>}
+        <label>Título de la acción<input value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder="¿Qué se hará?" minLength={3} maxLength={120} required /></label>
+        <label>Descripción<textarea value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} rows={3} minLength={3} maxLength={5000} required /></label>
+        <div className="form-grid">
+          <label>Prioridad<select value={draft.priority} onChange={(event) => setDraft({ ...draft, priority: event.target.value as Level })}>{levels.map((item) => <option key={item.value} value={item.value}>{item.label}</option>)}</select></label>
+          <label>Fecha límite<input type="date" value={draft.dueDate} onChange={(event) => setDraft({ ...draft, dueDate: event.target.value })} /></label>
+        </div>
+        <label>Responsable<select value={draft.responsibleId} onChange={(event) => setDraft({ ...draft, responsibleId: event.target.value })}><option value="">Sin asignar</option>{users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select></label>
+        <div className="drawer-actions"><button type="button" className="button secondary" onClick={onClose}>Cancelar</button><button className="button primary" disabled={saving}>{saving ? 'Creando...' : 'Crear acción'}</button></div>
+      </form>
+    </div>
+  )
+}
+
+const checkyActionStatusVisuals: Record<ActionItemStatus, { label: string; className: string }> = {
+  PENDING: { label: 'Pendiente', className: 'pending' },
+  IN_PROGRESS: { label: 'En progreso', className: 'in_progress' },
+  COMPLETED: { label: 'Completada', className: 'completed' },
+  CANCELLED: { label: 'Cancelada', className: 'cancelled' },
+}
 
 /**
  * Una estrategia dentro de la tarjeta de su cruce: la que se escribió en la matriz o la que propuso
@@ -3179,12 +3353,20 @@ function CrossStrategiesSection({ entries, items, crosses, byCode, busy, onDecid
     </section>
   )}
 
-function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisError, onCrossCreated, onConsulted }: { diagnostic: Diagnostic; items: SWOTItem[]; analysis: AIAnalysis | null; analysisLoading: boolean; analysisError: string; onCrossCreated: () => Promise<void> | void; onConsulted: () => Promise<void> | void }) {
+function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisError, canWrite, onCrossCreated, onConsulted, onReviewFactor, onReviewCross, onReviewSmart, onReviewIndicators, onOpenActionPlan }: { diagnostic: Diagnostic; items: SWOTItem[]; analysis: AIAnalysis | null; analysisLoading: boolean; analysisError: string; canWrite: boolean; onCrossCreated: () => Promise<void> | void; onConsulted: () => Promise<void> | void; onReviewFactor: (factorId: string) => void; onReviewCross: (crossId: string) => void; onReviewSmart: (objectiveId?: string) => void; onReviewIndicators: (objectiveId: string) => void; onOpenActionPlan: (actionPlanId: string) => void }) {
   const [status, setStatus] = useState<CheckyStatus>('idle')
   const [error, setError] = useState('')
   const [session, setSession] = useState<CheckySession | null>(null)
   const [messages, setMessages] = useState<CheckyMessage[]>([])
   const [crosses, setCrosses] = useState<StrategicCross[]>([])
+  const [actionPlans, setActionPlans] = useState<ActionPlan[]>([])
+  const [smartObjectives, setSmartObjectives] = useState<StrategicObjective[]>([])
+  const [smartSuggestions, setSmartSuggestions] = useState<StrategicObjectiveSuggestionRecord[]>([])
+  const [actionUsers, setActionUsers] = useState<User[]>([])
+  const [actionFor, setActionFor] = useState<CheckyMessage | null>(null)
+  const [actionDraft, setActionDraft] = useState<CheckyActionDraft>(emptyCheckyActionDraft)
+  const [actionSaving, setActionSaving] = useState(false)
+  const [actionError, setActionError] = useState('')
   const [busy, setBusy] = useState(false)
   const [checkyHydrated, setCheckyHydrated] = useState(false)
   const autoConsultForDiagnostic = useRef<string | null>(null)
@@ -3194,16 +3376,30 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
     setSession(null)
     setMessages([])
     setCrosses([])
+    setActionPlans([])
+    setSmartObjectives([])
+    setSmartSuggestions([])
+    setActionFor(null)
+    setActionDraft(emptyCheckyActionDraft)
+    setActionError('')
     setBusy(false)
     setCheckyHydrated(false)
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
-          const [list, crossResult] = await Promise.all([
-            api<{ sessions: CheckySession[] }>(`/diagnostics/${diagnostic.id}/checky/sessions`),
-            api<{ crosses: StrategicCross[] }>(`/diagnostics/${diagnostic.id}/crosses`),
-          ])
-          setCrosses(crossResult.crosses)
+           const [list, crossResult, actionPlanResult] = await Promise.all([
+             api<{ sessions: CheckySession[] }>(`/diagnostics/${diagnostic.id}/checky/sessions`),
+             api<{ crosses: StrategicCross[] }>(`/diagnostics/${diagnostic.id}/crosses`),
+             api<{ actionPlans: ActionPlan[] }>(`/diagnostics/${diagnostic.id}/action-plans`),
+           ])
+           const [objectiveResult, suggestionResult] = await Promise.all([
+             api<{ objectives: StrategicObjective[] }>(`/diagnostics/${diagnostic.id}/strategic-objectives`),
+             api<{ suggestions: StrategicObjectiveSuggestionRecord[] }>(`/diagnostics/${diagnostic.id}/strategic-objective-suggestions`),
+           ]).catch(() => [null, null] as const)
+           setCrosses(crossResult.crosses)
+           setActionPlans(actionPlanResult.actionPlans)
+           if (objectiveResult) setSmartObjectives(objectiveResult.objectives)
+           if (suggestionResult) setSmartSuggestions(suggestionResult.suggestions)
           const latest = list.sessions[0]
           if (!latest) return
           const detail = await api<{ session: CheckySession; messages: CheckyMessage[] }>(`/checky/sessions/${latest.id}`)
@@ -3221,6 +3417,10 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
     }, 0)
     return () => window.clearTimeout(timer)
   }, [diagnostic.id])
+  useEffect(() => {
+    if (!actionFor) return
+    void api<{ users: User[] }>('/users').then((result) => setActionUsers(result.users)).catch(() => setActionUsers([]))
+  }, [actionFor])
   async function consult(options: { automatic?: boolean } = {}) {
     if (busy) return
     if (!options.automatic) autoConsultForDiagnostic.current = diagnostic.id
@@ -3273,6 +3473,46 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
       setError(checkyErrorMessage(requestError))
     } finally {
       setBusy(false)
+    }
+  }
+  async function confirmResolution(message: CheckyMessage, reviewedReferences: CheckyResolutionReferenceIds) {
+    if (busy) return
+    const confirmed = await askConfirm({ title: 'Confirmar resolución', message: 'Se registrará que revisaste los elementos relacionados y consideras atendida esta recomendación. Abrir o guardar cambios por sí solo no la resuelve.', confirmLabel: 'Confirmar resolución' })
+    if (!confirmed) return
+    setBusy(true)
+    setError('')
+    try {
+      const result = await api<{ resolution: CheckyMessage['resolution'] }>(`/checky/suggestions/${message.id}/resolve`, { method: 'POST', body: JSON.stringify({ reviewedReferences }) })
+      setMessages((current) => current.map((item) => item.id === message.id ? { ...item, resolution: result.resolution } : item))
+    } catch (requestError) {
+      setError(checkyErrorMessage(requestError))
+    } finally {
+      setBusy(false)
+    }
+  }
+  function openCheckyAction(message: CheckyMessage) {
+    const { title, detail } = splitCheckyContent(message.content)
+    setActionDraft({ ...emptyCheckyActionDraft, title: `Revisar: ${checkyReadable(title, factorCodes)}`.slice(0, 120), description: checkyReadable(detail, factorCodes) || checkyReadable(title, factorCodes) })
+    setActionError('')
+    setActionFor(message)
+  }
+  async function saveCheckyAction(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!actionFor || actionSaving) return
+    setActionSaving(true)
+    setActionError('')
+    try {
+      const result = await api<{ actionPlan: ActionPlan }>(`/checky/suggestions/${actionFor.id}/action`, {
+        method: 'POST',
+        body: JSON.stringify({ ...actionDraft, responsibleId: actionDraft.responsibleId || null, dueDate: actionDraft.dueDate || null }),
+      })
+      setActionPlans((current) => [result.actionPlan, ...current.filter((plan) => plan.id !== result.actionPlan.id)])
+      setActionFor(null)
+      setActionDraft(emptyCheckyActionDraft)
+    } catch (requestError) {
+      setActionError(requestError instanceof ApiError ? requestError.message : 'No se pudo crear la acción.')
+    } finally {
+      setActionSaving(false)
     }
   }
   /**
@@ -3357,7 +3597,7 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
       )}
       <CrossStrategiesSection entries={crossStrategy.entries} items={items} crosses={crosses} byCode={factorCodes} busy={busy} onDecide={(block, next) => void decideCross(block, next)} />
       {status === 'idle' && !hasResults && (
-        <p className="checky-idle">Pulsa <strong>Analizar con Checky</strong> para que revise tu análisis estratégico completo. Checky solo analiza y propone: no crea cruces, planes ni tickets, salvo cuando aceptas una sugerencia de cruce potencial.</p>
+        <p className="checky-idle">Pulsa <strong>Analizar con Checky</strong> para que revise tu análisis estratégico completo. Checky solo analiza y propone: las acciones se crean únicamente cuando conviertes una sugerencia aceptada.</p>
       )}
       {hasResults && (
         <div className="checky-groups">
@@ -3370,12 +3610,23 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
               </header>
               <div className="checky-group-body">
                 {group.items.map((finding) => {
-                  const refs = checkyEvidenceRefs(finding.evidenceIds, items, crosses)
-                  const onAccept = () => void decide(finding, 'ACCEPTED')
-                  const onReject = () => void decide(finding, 'REJECTED')
-                  return finding.category === 'MISSING_CROSSES'
-                    ? <CheckyMissingCrossCard key={finding.id} finding={finding} refs={refs} byCode={factorCodes} status={finding.status ?? 'PENDING'} busy={busy} onAccept={onAccept} onReject={onReject} />
-                    : <CheckyFindingCard key={finding.id} finding={finding} refs={refs} byCode={factorCodes} status={finding.status ?? 'PENDING'} busy={busy} onAccept={onAccept} onReject={onReject} />
+                   const refs = checkyEvidenceRefs(finding.evidenceIds, items, crosses)
+                   const onAccept = () => void decide(finding, 'ACCEPTED')
+                   const onReject = () => void decide(finding, 'REJECTED')
+                   const actionPlan = actionPlans.find((plan) => plan.strategySource === 'CHECKY' && plan.strategySourceRef === finding.id) ?? null
+                   const suggestedTitle = finding.suggestedStrategyTitle?.trim().toLocaleLowerCase()
+                   const relatedObjectives = smartObjectives.filter((objective) => objective.strategies.some((strategy) => finding.evidenceIds.includes(strategy.sourceRef) || Boolean(suggestedTitle && strategy.strategyTitle.trim().toLocaleLowerCase() === suggestedTitle)))
+                   const relatedSuggestions = smartSuggestions.filter((suggestion) => suggestion.strategyRefs.some((strategyRef) => finding.evidenceIds.includes(strategyRef)))
+                   const relatedIndicators = relatedObjectives.flatMap((objective) => objective.indicators?.length ? objective.indicators : objective.indicator ? [objective.indicator] : [])
+                   const reviewedReferences: CheckyResolutionReferenceIds = {
+                     factorIds: refs.filter((ref): ref is CheckyFactorRef => ref.kind === 'factor').map((ref) => ref.id),
+                     crossIds: refs.filter((ref): ref is CheckyCrossRef => ref.kind === 'cross').map((ref) => ref.id),
+                     objectiveIds: relatedObjectives.map((objective) => objective.id),
+                     indicatorIds: relatedIndicators.map((indicator) => indicator.id),
+                   }
+                   return finding.category === 'MISSING_CROSSES'
+                     ? <CheckyMissingCrossCard key={finding.id} finding={finding} refs={refs} byCode={factorCodes} status={finding.status ?? 'PENDING'} busy={busy} onAccept={onAccept} onReject={onReject} />
+                     : <CheckyFindingCard key={finding.id} finding={finding} refs={refs} byCode={factorCodes} status={finding.status ?? 'PENDING'} busy={busy} onAccept={onAccept} onReject={onReject} actionPlan={actionPlan} onCreateAction={() => openCheckyAction(finding)} onOpenAction={() => actionPlan && onOpenActionPlan(actionPlan.id)} canWrite={canWrite} hasSmartRecords={finding.category === 'REVIEW_ASPECTS' && (relatedObjectives.length > 0 || relatedSuggestions.length > 0)} hasObjectives={finding.category === 'REVIEW_ASPECTS' && relatedObjectives.length > 0} actionResolved={Boolean(actionPlan?.items.length && actionPlan.items.every((item) => item.status === 'COMPLETED'))} onConfirmResolution={() => void confirmResolution(finding, reviewedReferences)} onReviewFactor={onReviewFactor} onReviewCross={onReviewCross} onReviewSmart={() => onReviewSmart(relatedObjectives[0]?.id)} onReviewIndicators={() => onReviewIndicators(relatedObjectives[0]?.id)} />
                 })}
               </div>
             </section>
@@ -3386,9 +3637,10 @@ function CheckyPanel({ diagnostic, items, analysis, analysisLoading, analysisErr
         <footer className="checky-legend">
           <span className="checky-legend-item"><CheckyBasisBadge basis="FACT" /></span>
           <span className="checky-legend-item"><CheckyBasisBadge basis="INFERENCE" /></span>
-          <p>Las decisiones solo cambian el estado de la sugerencia. Checky no crea cruces, recomendaciones, planes ni tickets.</p>
+          <p>Aceptar una recomendación no la resuelve ni crea trabajo automáticamente. Puedes convertirla en una acción de mejora y seguir su estado real en Planes de acción.</p>
         </footer>
       )}
+      {actionFor && <CheckyActionForm finding={actionFor} byCode={factorCodes} users={actionUsers} draft={actionDraft} setDraft={setActionDraft} saving={actionSaving} error={actionError} onSubmit={saveCheckyAction} onClose={() => setActionFor(null)} />}
     </section>
   )}
 

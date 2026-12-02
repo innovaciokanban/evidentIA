@@ -1,6 +1,12 @@
 /** Las etapas intermedias se muestran sobre la vista de la matriz DOFA, que es la que las abre. */
 export type StrategicScreen = 'checky' | 'ponderacion' | 'objetivos'
 export type FlowStep = 'diagnostico' | 'dofa' | StrategicScreen
+export type FlowStepStatus = 'current' | 'done' | 'pending'
+
+export function flowStepStatus(isCurrent: boolean, isDone: boolean): FlowStepStatus {
+  if (isCurrent) return 'current'
+  return isDone ? 'done' : 'pending'
+}
 
 /**
  * Unico recorrido del análisis. El indicador del detalle y los chips numerados de cada bloque salen de
