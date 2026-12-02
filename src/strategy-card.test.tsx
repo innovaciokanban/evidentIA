@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { StrategyValuationCard } from './App'
-import { STRATEGY_TASKS_EMPTY, STRATEGY_TASKS_LABEL } from './strategy-tasks'
 import type { ActionItemStatus, CrossWeightingCriteria, DiagnosticStrategy, StrategyTaskPlan } from './types'
 
 const criteria: CrossWeightingCriteria = { impactoEstrategico: 'ALTO', viabilidad: 'MEDIO', urgencia: 'ALTO', sinergiaInterna: 'MEDIO', impactoReputacional: 'MEDIO' }
@@ -39,7 +38,7 @@ const strategyOf = (actionPlan: StrategyTaskPlan | null): DiagnosticStrategy => 
   actionPlan,
 })
 
-const renderCard = (strategy: DiagnosticStrategy): string => renderToStaticMarkup(
+const renderCard = (strategy: DiagnosticStrategy, initialOpen = false): string => renderToStaticMarkup(
   <StrategyValuationCard
     strategy={strategy}
     draft={criteria}
@@ -50,14 +49,12 @@ const renderCard = (strategy: DiagnosticStrategy): string => renderToStaticMarku
     onChange={() => undefined}
     onSave={() => undefined}
     onCreateTasks={() => undefined}
-    initialOpen
+    initialOpen={initialOpen}
   />,
 )
 
 /** Posición del indicador de progreso en la tarjeta pintada. -1 cuando no está. */
 const meterAt = (markup: string): number => markup.indexOf('class="swz-task-progress')
-/** Posición de la sección TAREAS del detalle. */
-const tasksSectionAt = (markup: string): number => markup.indexOf(`<p class="detail-label">${STRATEGY_TASKS_LABEL}</p>`)
 /** Posición de la calificación (4.40 de 4.40 / 5). */
 const scoreAt = (markup: string): number => markup.indexOf('class="swz-score-value"')
 
@@ -69,9 +66,8 @@ describe('la tarjeta de Ponderación: indicador de progreso de tareas', () => {
     for (const markup of [withoutPlan, emptyPlan]) {
       expect(markup).not.toContain('role="progressbar"')
       expect(markup).not.toContain('class="swz-task-progress')
-      expect(markup).toContain(STRATEGY_TASKS_EMPTY)
+      expect(markup).toContain('>Crear tareas<')
     }
-    expect(tasksSectionAt(withoutPlan)).toBeGreaterThan(-1)
   })
 
   it('el indicador aparece en la parte superior, junto a la calificación', () => {
@@ -79,30 +75,63 @@ describe('la tarjeta de Ponderación: indicador de progreso de tareas', () => {
 
     const indicator = meterAt(markup)
     const score = scoreAt(markup)
-    const tasksSection = tasksSectionAt(markup)
     expect(indicator).toBeGreaterThan(-1)
     expect(score).toBeGreaterThan(-1)
     expect(indicator).toBeGreaterThan(score)
     expect(indicator).toBeLessThan(markup.indexOf('class="swz-strategy"'))
-    expect(indicator).toBeLessThan(tasksSection)
   })
 
-  it('la sección TAREAS ya no pinta el bloque de progreso y sí conserva el detalle', () => {
-    const markup = renderCard(strategyOf(planOf(['PENDING', 'IN_PROGRESS', 'COMPLETED'])))
+  it('mantiene los criterios contraídos por defecto', () => {
+    const markup = renderCard(strategyOf(null))
+
+    expect(markup).toContain('>Ver detalle<span class="priority-chevron"')
+    expect(markup).not.toContain('class="weighting-criteria"')
+  })
+
+  it('despliega únicamente los cinco criterios y los coloca antes de las acciones', () => {
+    const markup = renderCard(strategyOf(null), true)
+    const criteriaAt = markup.indexOf('class="weighting-criteria"')
+    const createTasksAt = markup.indexOf('>Crear tareas<')
+
+    expect(markup).toContain('>Ocultar detalle<span class="priority-chevron"')
+    expect((markup.match(/class="weighting-criterion"/g) ?? [])).toHaveLength(5)
+    expect(criteriaAt).toBeLessThan(createTasksAt)
+    expect(markup).not.toContain('class="priority-detail"')
+    expect(markup).not.toContain('ESTRATEGIA COMPLETA')
+    expect(markup).not.toContain('TAREAS')
+  })
+
+  it('oculta las etiquetas visuales de origen IA y Usuario sin alterar el resto de la tarjeta', () => {
+    const markup = renderCard({ ...strategyOf(null), source: 'AI_ANALYSIS', origin: 'USER', crossType: 'FO' }, true)
+
+    expect(markup).not.toContain('Análisis IA')
+    expect(markup).not.toContain('Usuario')
+    expect(markup).toContain('>FO<')
+    expect(markup).toContain('Fortaleza + Oportunidad')
+  })
+
+  it('muestra completo el texto original de una estrategia de IA y oculta su descripción visible', () => {
+    const fullTitle = 'Diseñar un procedimiento integral de seguimiento con responsables, controles y revisión periódica para asegurar la ejecución estratégica sin interrupciones.'
+    const markup = renderCard({
+      ...strategyOf(null),
+      source: 'AI_ANALYSIS',
+      title: 'Diseñar un procedimiento integral de seguimiento con responsables…',
+      description: fullTitle,
+    })
+
+    expect(markup).toContain(`<strong>${fullTitle}</strong>`)
+    expect(markup).not.toContain('<strong>Diseñar un procedimiento integral de seguimiento con responsables…</strong>')
+    expect(markup).toContain(`<p class="swz-strategy-description">${fullTitle}</p>`)
+  })
+
+  it('mantiene Crear tareas después del bloque de criterios', () => {
+    const markup = renderCard(strategyOf(planOf(['PENDING', 'IN_PROGRESS', 'COMPLETED'])), true)
 
     expect(markup).not.toContain('Progreso de ejecución')
     expect(markup).not.toContain('class="task-progress')
-    expect(markup).toContain(`<p class="detail-label">${STRATEGY_TASKS_LABEL}</p>`)
-
-    const tasksSection = tasksSectionAt(markup)
-    expect(tasksSection).toBeGreaterThan(-1)
-    const detail = markup.slice(tasksSection)
-    expect(detail).toContain('Tarea 1')
-    expect(detail).toContain('Tarea 2')
-    expect(detail).toContain('Tarea 3')
-    expect(detail).toContain('Responsable: Andres Zapata')
-    expect(detail).toContain('Fecha límite:')
-    expect(detail).toContain('3 tareas')
+    expect(markup).toContain('>Gestionar tareas (3)<')
+    expect(markup).not.toContain('Tarea 1')
+    expect(markup).not.toContain('Responsable: Andres Zapata')
   })
 
   it('muestra 0 / 3 y 0% con tres tareas pendientes', () => {

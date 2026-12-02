@@ -16,7 +16,7 @@ import { ApprovalsHub } from './components/approvals/ApprovalsHub'
 import { NotificationsBell } from './components/approvals/NotificationsBell'
 import { buildCrossStrategyEntries, crossStrategyGroupLabels, crossTypeForPair, isCompatibleCrossPair, isWeightableStrategySource } from './checky-crosses'
 import type { CrossStrategyBlock, CrossStrategyEntry } from './checky-crosses'
-import { STRATEGY_TASKS_EMPTY, STRATEGY_TASKS_LABEL, globalStrategyTaskProgress, strategyTaskProgress, strategyTaskProgressLabel, strategyTaskViews, strategyTasksCountLabel } from './strategy-tasks'
+import { globalStrategyTaskProgress, strategyTaskProgress, strategyTaskProgressLabel, strategyTaskViews } from './strategy-tasks'
 import { parseNotificationLink } from './notification-links'
 import { WorkflowIcon } from './components/processes/ProcessIcons'
 import { TicketHistorySection } from './components/tickets/TicketHistorySection'
@@ -1502,7 +1502,6 @@ function valuationErrorMessage(error: unknown): string {
 
 export function StrategyValuationCard({ strategy, draft, levelScores, state, error, canValue, onChange, onSave, onCreateTasks, initialOpen = false }: { strategy: DiagnosticStrategy; draft: CrossWeightingCriteria; levelScores: Record<WeightingLevel, number> | null; state: 'idle' | 'saving' | 'saved' | 'error'; error: string; canValue: boolean; onChange: (criteria: CrossWeightingCriteria) => void; onSave: () => void; onCreateTasks: (strategy: DiagnosticStrategy) => void; initialOpen?: boolean }) {
   const [open, setOpen] = useState(initialOpen)
-  const source = strategySourceVisuals[strategy.source]
   const band = bandMeta(strategy.weightingBand)
   // Toda estrategia que llegó a Ponderación se valora aquí, sea de IA, de Checky o de un cruce
   // aceptado: el origen no decide si se puede valorar, solo su procedencia.
@@ -1514,16 +1513,16 @@ export function StrategyValuationCard({ strategy, draft, levelScores, state, err
   // representa ese número, no lo calcula.
   const scorePercent = strategy.weighting ? Math.min(100, Math.max(0, (strategy.weighting.weightedScore / 5) * 100)) : 0
   const tone = band?.tone ?? 'pending'
-  const tasks = strategyTaskViews(strategy.actionPlan)
-  const progress = strategyTaskProgress(tasks)
+  const progress = strategyTaskProgress(strategyTaskViews(strategy.actionPlan))
   const detailId = `swz-detail-${strategy.id}`
+  // IA y cruces proyectan un título corto desde el texto completo; la tarjeta debe mostrar ese
+  // texto original sin truncarlo. Checky sí tiene un título propio independiente de la descripción.
+  const displayTitle = strategy.source === 'CHECKY' ? strategy.title : strategy.description
   return (
     <article className={`swz-card ${tone}${strategy.weighting ? ' weighed' : ' unweighed'}${open ? ' open' : ''}`} data-strategy-id={strategy.id}>
       <header className="swz-card-head">
-        <span className={`swz-source ${source.tone}`} title={`Origen: ${source.label}`}><span aria-hidden="true">{source.icon}</span> {source.label}</span>
         {strategy.crossType && <span className={`cross-type-chip ${strategy.crossType.toLowerCase()}`}>{strategy.crossType}</span>}
         {strategy.crossType && <span className="cross-combo">{crossTypeCombos[strategy.crossType]}</span>}
-        {strategy.origin && <span className="cross-origin"><span aria-hidden="true">{crossOriginIcons[strategy.origin]}</span> {crossOriginLabels[strategy.origin]}</span>}
         {band
           ? <span className={`weighting-band ${band.tone}`}>{band.label}</span>
           : <span className="weighting-band neutral">Sin valoración</span>}
@@ -1545,8 +1544,8 @@ export function StrategyValuationCard({ strategy, draft, levelScores, state, err
         )}
       </header>
       <div className="swz-strategy">
-        <strong>{strategy.title}</strong>
-        <p>{strategy.description}</p>
+        <strong>{displayTitle}</strong>
+        <p className="swz-strategy-description">{strategy.description}</p>
       </div>
       {(strategy.factor1 || strategy.factor2) && (
         <div className="swz-factors">
@@ -1560,36 +1559,43 @@ export function StrategyValuationCard({ strategy, draft, levelScores, state, err
           <span className="priority-meter-fill" style={{ width: `${scorePercent}%` }} />
         </div>
       </div>
-      <div className="weighting-criteria">
-        {weightingCriteriaMeta.map((criterion) => {
-          const level = draft[criterion.key]
-          const levelMeta = weightingLevels.find((item) => item.value === level)
-          const levelValue = levelScores?.[level] ?? Number(levelMeta?.short ?? 3)
-          return (
-            <div className="weighting-criterion" key={criterion.key}>
-              <div className="weighting-criterion-copy">
-                <span className="weighting-criterion-label">{criterion.label}</span>
-                <span className="weighting-criterion-hint">{criterion.hint}</span>
+      <button type="button" className="priority-toggle" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((current) => !current)}>
+        {open ? 'Ocultar detalle' : 'Ver detalle'}
+        <span className="priority-chevron" aria-hidden="true">▾</span>
+      </button>
+      {open && (
+        <div className="weighting-criteria" id={detailId}>
+          {weightingCriteriaMeta.map((criterion) => {
+            const level = draft[criterion.key]
+            const levelMeta = weightingLevels.find((item) => item.value === level)
+            const levelValue = levelScores?.[level] ?? Number(levelMeta?.short ?? 3)
+            return (
+              <div className="weighting-criterion" key={criterion.key}>
+                <div className="weighting-criterion-copy">
+                  <span className="weighting-criterion-label">{criterion.label}</span>
+                  <span className="weighting-criterion-hint">{criterion.hint}</span>
+                </div>
+                <div className="weighting-criterion-control">
+                  <span className="weighting-weight" title={`Peso de este criterio: ${criterion.weight}`}>{criterion.weight}</span>
+                  <select
+                    value={level}
+                    disabled={!editable}
+                    aria-label={`${criterion.label} de ${displayTitle}`}
+                    onChange={(event) => onChange({ ...draft, [criterion.key]: event.target.value as WeightingLevel })}
+                  >
+                    {weightingLevels.map((item) => <option value={item.value} key={item.value}>{item.label} ({item.short})</option>)}
+                  </select>
+                </div>
+                <div className="swz-level-bar" role="img" aria-label={`${criterion.label}: ${levelMeta?.label ?? level}`}><span style={{ width: `${(levelValue / 5) * 100}%` }} /></div>
               </div>
-              <div className="weighting-criterion-control">
-                <span className="weighting-weight" title={`Peso de este criterio: ${criterion.weight}`}>{criterion.weight}</span>
-                <select
-                  value={level}
-                  disabled={!editable}
-                  aria-label={`${criterion.label} de ${strategy.title}`}
-                  onChange={(event) => onChange({ ...draft, [criterion.key]: event.target.value as WeightingLevel })}
-                >
-                  {weightingLevels.map((item) => <option value={item.value} key={item.value}>{item.label} ({item.short})</option>)}
-                </select>
-              </div>
-              <div className="swz-level-bar" role="img" aria-label={`${criterion.label}: ${levelMeta?.label ?? level}`}><span style={{ width: `${(levelValue / 5) * 100}%` }} /></div>
-            </div>
-          )
-        })}
-      </div>
+            )
+          })}
+        </div>
+      )}
       {!weightable && <p className="weighting-no-strategy">Este cruce se valora en la Matriz DOFA, donde ya tiene su propia ponderación.</p>}
       {weightable && !canValue && <p className="weighting-no-strategy">Tu rol puede consultar estas valoraciones, pero no guardarlas.</p>}
       <div className="weighting-foot">
+        {strategy.weighting && canValue && <button type="button" className="button secondary small-button" onClick={() => onCreateTasks(strategy)}>{strategy.actionPlan?.items.length ? `Gestionar tareas (${strategy.actionPlan.items.length})` : 'Crear tareas'}</button>}
         <span className={`weighting-status ${state}`}>
           {state === 'saving' && <><span className="loader" />Guardando...</>}
           {state === 'saved' && <><span className="weighting-status-dot" aria-hidden="true">✓</span>Guardado</>}
@@ -1605,61 +1611,7 @@ export function StrategyValuationCard({ strategy, draft, levelScores, state, err
             {state === 'saving' ? <><span className="button-loader" />Guardando...</> : 'Guardar valoración'}
           </button>
         )}
-        {strategy.weighting && canValue && <button type="button" className="button secondary small-button" onClick={() => onCreateTasks(strategy)}>{strategy.actionPlan?.items.length ? `Gestionar tareas (${strategy.actionPlan.items.length})` : 'Crear tareas'}</button>}
-        <button type="button" className="priority-toggle" aria-expanded={open} aria-controls={detailId} onClick={() => setOpen((current) => !current)}>
-          {open ? 'Ocultar detalle' : 'Ver detalle'}
-          <span className="priority-chevron" aria-hidden="true">▾</span>
-        </button>
       </div>
-      {open && (
-        <div className="priority-detail" id={detailId}>
-          <p className="detail-label">ESTRATEGIA COMPLETA</p>
-          <p className="priority-strategy">{strategy.description}</p>
-          {strategy.weighting && (() => {
-            const saved = criteriaOfStrategy(strategy.weighting)
-            return (
-              <>
-                <p className="detail-label">CRITERIOS VALORADOS</p>
-                <div className="priority-criteria">
-                  {weightingCriteriaMeta.map((criterion) => {
-                    const level = saved[criterion.key]
-                    const levelMeta = weightingLevels.find((item) => item.value === level)
-                    const levelValue = levelScores?.[level] ?? Number(levelMeta?.short ?? 3)
-                    return (
-                      <div className="priority-criterion" key={criterion.key}>
-                        <div className="priority-criterion-head">
-                          <span className="priority-criterion-label">{criterion.label}</span>
-                          <span className="priority-weight" title={`Peso de este criterio en el ponderado: ${criterion.weight}`}>{criterion.weight}</span>
-                        </div>
-                        <div className="priority-criterion-bar" role="img" aria-label={`${criterion.label}: ${levelMeta?.label ?? level} de 5`}>
-                          <span className="priority-criterion-fill" style={{ width: `${(levelValue / 5) * 100}%` }} />
-                        </div>
-                        <span className="priority-criterion-value">{levelMeta?.label ?? level} <b>{levelMeta?.short}</b></span>
-                      </div>
-                    )
-                  })}
-                </div>
-              </>
-            )
-          })()}
-          {strategy.factor1 || strategy.factor2
-            ? <><p className="detail-label">FACTORES RELACIONADOS</p>{strategy.factor1 && <p className="cross-pair"><span className="cross-factor-chip">{swotTypeLabels[strategy.factor1.type]}</span>{strategy.factor1.description}</p>}{strategy.factor2 && <p className="cross-pair"><span className="cross-factor-chip">{swotTypeLabels[strategy.factor2.type]}</span>{strategy.factor2.description}</p>}</>
-            : <p className="cross-pair">Viene directo del análisis, sin factores de un cruce.</p>}
-          <p className="detail-label">{STRATEGY_TASKS_LABEL}</p>
-          {tasks.length === 0
-            ? <p className="cross-pair">{STRATEGY_TASKS_EMPTY}</p>
-            : tasks.map((task) => (
-              <p className="cross-pair" key={task.id}>
-                <span aria-hidden="true">☐</span> <strong>{task.title}</strong>
-                {task.status && <span className={`kanban-status-badge ${task.status.toLowerCase()}`}>{actionItemStatusLabel[task.status]}</span>}
-                {' · Responsable: '}{task.responsible ?? 'Sin responsable'}
-                {task.dueDate ? ` · Fecha límite: ${new Date(task.dueDate).toLocaleDateString('es-CO')}` : ''}
-              </p>
-            ))}
-          {tasks.length > 0 && <p className="priority-updated">{strategyTasksCountLabel(tasks.length)}</p>}
-          {strategy.weighting && <p className="priority-updated">Ponderado {strategy.weighting.weightedScore.toFixed(2)} de 5 · {band?.label ?? 'sin banda'}</p>}
-        </div>
-      )}
     </article>
   )
 }
