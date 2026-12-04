@@ -372,7 +372,7 @@ export function ProcessesPage({ user, riskIntent, onConsumeRiskIntent, onOpenApp
 
   return (
     <div className="page processes-page">
-       {!showKpis && !showRisks && !showChangeHistory && !showProcedures && <div className="page-heading">
+       {!showKpis && !showRisks && !showChangeHistory && !showProcedures && <div className="page-heading processes-page-heading">
          <div>
            <p className="eyebrow">GESTIÓN DE CALIDAD</p>
            <h1>Gestión por procesos</h1>
@@ -409,7 +409,7 @@ export function ProcessesPage({ user, riskIntent, onConsumeRiskIntent, onOpenApp
              processId={editing?.id}
            />
        ) : <>
-       <section className="metric-grid">
+       <section className="metric-grid processes-kpis">
         {summary.map((item) => (
           <KPICard key={item.key} icon={item.icon} label={item.label} value={item.value} tone={item.tone} hint={item.hint} />
         ))}

@@ -16,6 +16,7 @@ import { AI_STRATEGY_QUADRANTS, collectStrategies, readAiStrategyTexts, type AiS
 import { indexStrategyWeightings, normalizeStrategyText, strategySourceRef, strategyWeightingUpsertData, strategyWeightingView } from './strategy-weighting-service.js'
 import { checkyEvidenceWithPair, filterCheckySuggestions, requiresCheckyCrossPair, resolveCheckyCrossPair, type CheckyCrossPair, type CheckyCrossRef } from './checky-cross.js'
 import { sanitizeTextWithSwotItems, type SwotTextItem } from './text-sanitization.js'
+import { richTextToPlainText } from './rich-text.js'
 import { riskLevelFor, riskScoreFor } from './risk-matrix.js'
 import { calendarDateToUtc } from './calendar-dates.js'
 import { mitigationCompletedNotification, mitigationNotificationRecipients, mitigationPlansCompleted, riskResidualSectionLink } from './mitigation-plan.js'
@@ -248,7 +249,7 @@ const logGoogleDriveFlowSuccess = (details: { correlationId: string; stage: Goog
 
 const userInclude = { createdBy: { select: { id: true, name: true, email: true, companyId: true, isActive: true } }, assignedTo: { select: { id: true, name: true, email: true, companyId: true, isActive: true } } } as const
 const companyInclude = { users: { where: { role: Role.COMPANY_ADMIN }, select: { id: true, name: true, email: true, role: true, companyId: true }, take: 1 } } as const
-const companyView = (company: Prisma.CompanyGetPayload<{ include: typeof companyInclude }>) => ({ id: company.id, name: company.name, identification: company.identification, industry: company.industry, description: company.description, admin: company.users[0] ?? null, createdAt: company.createdAt, updatedAt: company.updatedAt })
+const companyView = (company: Prisma.CompanyGetPayload<{ include: typeof companyInclude }>) => ({ id: company.id, name: company.name, identification: company.identification, industry: company.industry, description: company.description, descriptionText: richTextToPlainText(company.description), admin: company.users[0] ?? null, createdAt: company.createdAt, updatedAt: company.updatedAt })
 const diagnosticInclude = { company: { select: { id: true, name: true } }, createdBy: { select: { id: true, name: true, email: true } }, swotAnalysis: { include: { items: { orderBy: { createdAt: 'asc' } } } } } as const
 const diagnosticView = (diagnostic: Prisma.QualityDiagnosticGetPayload<{ include: typeof diagnosticInclude }>) => diagnostic
 const swotItemAccessInclude = { swot: { include: { diagnostic: { select: { companyId: true, company: { select: { id: true } } } } } } } as const
@@ -1027,6 +1028,9 @@ const procedureIndicatorView = (indicator: ProcedureIndicatorWithInclude) => ({
   formula: indicator.formula,
   dataSource: indicator.dataSource,
   unit: indicator.unit,
+  unitCustom: indicator.unitCustom,
+  numerator: indicator.numerator,
+  denominator: indicator.denominator,
   reportResponsible: indicator.reportResponsible,
   monitorResponsible: indicator.monitorResponsible,
   greenThreshold: indicator.greenThreshold,
@@ -1053,6 +1057,8 @@ const procedureStepView = (step: ProcedureStepWithInclude) => ({
   title: step.title,
   instruction: step.instruction,
   criteria: step.criteria,
+  inputs: step.inputs,
+  outputs: step.outputs,
   responsibleIds: step.responsibles.map((link) => link.userId),
   responsibles: step.responsibles.map((link) => link.user),
   createdAt: step.createdAt,
@@ -1152,6 +1158,8 @@ const procedureSnapshot = (procedure: ProcedureWithInclude) => ({
     title: step.title,
     instruction: step.instruction,
     criteria: step.criteria,
+    inputs: step.inputs,
+    outputs: step.outputs,
     responsibleIds: step.responsibles.map((link) => link.userId),
   })),
   indicators: procedure.indicators.map((indicator) => ({
@@ -1163,6 +1171,9 @@ const procedureSnapshot = (procedure: ProcedureWithInclude) => ({
     formula: indicator.formula,
     dataSource: indicator.dataSource,
     unit: indicator.unit,
+    unitCustom: indicator.unitCustom,
+    numerator: indicator.numerator,
+    denominator: indicator.denominator,
     reportResponsibleId: indicator.reportResponsibleId,
     monitorResponsibleId: indicator.monitorResponsibleId,
     greenThreshold: indicator.greenThreshold,
@@ -3782,7 +3793,7 @@ export const createApp = (db: PrismaClient = prisma, aiService: AIService = new 
 
     const desiredIds: string[] = []
     for (const [position, item] of inputs.entries()) {
-      const data = { position, title: item.title, instruction: item.instruction, criteria: item.criteria ?? null }
+      const data = { position, title: item.title, instruction: item.instruction, criteria: item.criteria ?? null, inputs: item.inputs ?? null, outputs: item.outputs ?? null }
       let stepId: string
       if (item.id) {
         await client.procedureStep.update({ where: { id: item.id }, data })
@@ -3803,15 +3814,27 @@ export const createApp = (db: PrismaClient = prisma, aiService: AIService = new 
   }
 
   const normalizeProcedureIndicatorName = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase()
+  type ProcedureIndicatorFormulaInput = { unit?: string; numerator?: string | null; denominator?: string | null; formula?: string }
+  const procedureIndicatorUnitOf = (item: { unit?: string; unitCustom?: string | null }) => item.unit === 'Otro' ? item.unitCustom?.trim() || 'Otro' : item.unit ?? 'Otro'
+  const procedureIndicatorFormulaOf = (item: ProcedureIndicatorFormulaInput) => {
+    const numerator = item.numerator?.trim() ?? ''
+    const denominator = item.denominator?.trim() ?? ''
+    if (!numerator) return item.formula?.trim() ?? ''
+    if (!denominator) return numerator
+    return item.unit === 'Porcentaje' ? `(${numerator} / ${denominator}) × 100` : `${numerator} / ${denominator}`
+  }
   const procedureIndicatorCreateDataOf = (item: ProcedureIndicatorInput, procedureId: string) => ({
     procedureId,
     name: item.name,
     description: item.description,
     frequency: item.frequency,
     target: item.target,
-    formula: item.formula,
+    formula: procedureIndicatorFormulaOf(item),
     dataSource: item.dataSource,
-    unit: item.unit,
+    unit: procedureIndicatorUnitOf(item),
+    unitCustom: item.unitCustom ?? null,
+    numerator: item.numerator ?? null,
+    denominator: item.denominator ?? null,
     reportResponsibleId: item.reportResponsibleId ?? null,
     monitorResponsibleId: item.monitorResponsibleId ?? null,
     greenThreshold: item.greenThreshold ?? null,
@@ -3826,9 +3849,12 @@ export const createApp = (db: PrismaClient = prisma, aiService: AIService = new 
     ...(item.description !== undefined ? { description: item.description } : {}),
     ...(item.frequency !== undefined ? { frequency: item.frequency } : {}),
     ...(item.target !== undefined ? { target: item.target } : {}),
-    ...(item.formula !== undefined ? { formula: item.formula } : {}),
+    ...((item.numerator !== undefined || item.denominator !== undefined) ? { formula: procedureIndicatorFormulaOf(item) } : item.formula !== undefined ? { formula: item.formula } : {}),
     ...(item.dataSource !== undefined ? { dataSource: item.dataSource } : {}),
-    ...(item.unit !== undefined ? { unit: item.unit } : {}),
+    ...(item.unit !== undefined ? { unit: procedureIndicatorUnitOf(item) } : {}),
+    ...(item.unitCustom !== undefined ? { unitCustom: item.unitCustom ?? null } : {}),
+    ...(item.numerator !== undefined ? { numerator: item.numerator ?? null } : {}),
+    ...(item.denominator !== undefined ? { denominator: item.denominator ?? null } : {}),
     ...(item.reportResponsibleId !== undefined ? { reportResponsibleId: item.reportResponsibleId } : {}),
     ...(item.monitorResponsibleId !== undefined ? { monitorResponsibleId: item.monitorResponsibleId } : {}),
     ...(item.greenThreshold !== undefined ? { greenThreshold: item.greenThreshold } : {}),

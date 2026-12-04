@@ -82,6 +82,12 @@ describe('las tarjetas de Cruces y estrategias', () => {
     expect(entries[0].blocks[0]).toMatchObject({ status: 'ACCEPTED', acceptLabel: null, decidedLabel: 'Aceptada' })
   })
 
+  it('oculta por completo un cruce cuya única estrategia fue rechazada', () => {
+    const { entries } = buildCrossStrategyEntries([cross({ strategyStatus: 'REJECTED' })], [])
+
+    expect(entries).toEqual([])
+  })
+
   it('no monta una tarjeta para un cruce sin estrategia escrita', () => {
     const { entries } = buildCrossStrategyEntries([cross({ strategy: null })], [])
 
@@ -148,8 +154,8 @@ describe('la propuesta de Checky sobre un cruce existente', () => {
     const proposed = message({ suggestedStrategyDescription: 'Pedir cuentas nuevas cada semana.', status: 'REJECTED' })
     const { entries } = buildCrossStrategyEntries([cross({ strategyStatus: 'ACCEPTED' })], [proposed])
 
-    expect(entries[0].blocks).toHaveLength(2)
-    expect(entries[0].blocks.map((block) => [block.owner, block.status])).toEqual([['CROSS', 'ACCEPTED'], ['CHECKY', 'REJECTED']])
+    expect(entries[0].blocks).toHaveLength(1)
+    expect(entries[0].blocks.map((block) => [block.owner, block.status])).toEqual([['CROSS', 'ACCEPTED']])
   })
 
   it('no oculta una propuesta que pertenece a otro cruce', () => {

@@ -9,6 +9,8 @@ export type ProcedureStepEntry = {
   title: string
   instruction: string
   criteria: string
+  inputs: string
+  outputs: string
   responsibleIds?: string[]
 }
 
@@ -18,6 +20,8 @@ export const emptyProcedureStep = (): ProcedureStepEntry => ({
   title: '',
   instruction: '',
   criteria: '',
+  inputs: '',
+  outputs: '',
   responsibleIds: [],
 })
 
@@ -28,6 +32,8 @@ export const procedureStepEntryFromStep = (step: ProcedureStep): ProcedureStepEn
   title: step.title,
   instruction: step.instruction,
   criteria: step.criteria ?? '',
+  inputs: step.inputs ?? '',
+  outputs: step.outputs ?? '',
   responsibleIds: step.responsibleIds ?? step.responsibles?.map((user) => user.id) ?? [],
 })
 
@@ -38,6 +44,8 @@ export function procedureStepPayloadOf(step: ProcedureStepEntry, position: numbe
     title: step.title.trim(),
     instruction: step.instruction.trim(),
     criteria: step.criteria.trim() || null,
+    inputs: step.inputs.trim() || null,
+    outputs: step.outputs.trim() || null,
     responsibleIds: [...(step.responsibleIds ?? [])],
   }
 }

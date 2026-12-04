@@ -405,18 +405,20 @@ describe('process procedure API', () => {
     const created = await agent.post(listPath).send({
       ...payload,
       steps: [
-        { position: 0, title: 'Recibir solicitud', instruction: 'Registrar la solicitud.', criteria: 'Canal oficial.', responsibleIds: [admin.id, companyUser.id] },
+        { position: 0, title: 'Recibir solicitud', instruction: 'Registrar la solicitud.', criteria: 'Canal oficial.', inputs: 'Solicitud del cliente', outputs: 'Solicitud registrada', responsibleIds: [admin.id, companyUser.id] },
         { position: 1, title: 'Cerrar solicitud', instruction: 'Confirmar el cierre.', criteria: null },
       ],
-      indicators: [kpiPayload('Cumplimiento operativo')],
+       indicators: [{ ...kpiPayload('Cumplimiento operativo'), numerator: 'Casos cumplidos', denominator: 'Casos totales' }],
     })
     expect(created.status).toBe(201)
     expect(created.body.procedure.code).toBe('PROC-01')
     expect(created.body.procedure.steps.map((step: { title: string }) => step.title)).toEqual(['Recibir solicitud', 'Cerrar solicitud'])
     expect(created.body.procedure.indicators).toHaveLength(1)
+    expect(created.body.procedure.indicators[0]).toMatchObject({ formula: '(Casos cumplidos / Casos totales) × 100', numerator: 'Casos cumplidos', denominator: 'Casos totales' })
     expect(storedSteps).toHaveLength(2)
     expect(storedStepResponsibles).toEqual(expect.arrayContaining([{ stepId: created.body.procedure.steps[0].id, userId: admin.id }, { stepId: created.body.procedure.steps[0].id, userId: companyUser.id }]))
     expect(created.body.procedure.steps[0].responsibleIds).toEqual([admin.id, companyUser.id].sort())
+    expect(created.body.procedure.steps[0]).toMatchObject({ inputs: 'Solicitud del cliente', outputs: 'Solicitud registrada' })
     expect(storedIndicators).toHaveLength(1)
     expect(storedVersions[0].snapshot).toMatchObject({
       steps: expect.arrayContaining([expect.objectContaining({ position: 0, title: 'Recibir solicitud', responsibleIds: [admin.id, companyUser.id] })]),
@@ -433,7 +435,7 @@ describe('process procedure API', () => {
     const reordered = await agent.patch(`${listPath}/${procedureId}`).send({
       steps: [
         { id: secondStep.id, position: 0, title: 'Cerrar solicitud actualizada', instruction: secondStep.instruction, criteria: secondStep.criteria },
-        { id: firstStep.id, position: 1, title: firstStep.title, instruction: firstStep.instruction, criteria: firstStep.criteria },
+        { id: firstStep.id, position: 1, title: firstStep.title, instruction: firstStep.instruction, criteria: firstStep.criteria, inputs: firstStep.inputs, outputs: firstStep.outputs },
       ],
     })
     expect(reordered.status).toBe(200)
@@ -441,9 +443,10 @@ describe('process procedure API', () => {
     expect(reordered.body.procedure.steps.find((step: { id: string }) => step.id === firstStep.id).responsibleIds).toEqual([admin.id, companyUser.id].sort())
 
     const indicatorId = created.body.procedure.indicators[0].id as string
-    const editedIndicator = await agent.patch(`${listPath}/${procedureId}/indicators/${indicatorId}`).send({ target: '98%' })
+    const editedIndicator = await agent.patch(`${listPath}/${procedureId}/indicators/${indicatorId}`).send({ target: '98%', numerator: 'Casos auditados', denominator: 'Casos totales', unit: 'Porcentaje' })
     expect(editedIndicator.status).toBe(200)
     expect(editedIndicator.body.indicator.target).toBe('98%')
+    expect(editedIndicator.body.indicator.formula).toBe('(Casos auditados / Casos totales) × 100')
     expect((await agent.delete(`${listPath}/${procedureId}/indicators/${indicatorId}`)).status).toBe(204)
     expect((await agent.get(`${listPath}/${procedureId}/indicators`)).body.indicators).toHaveLength(0)
 

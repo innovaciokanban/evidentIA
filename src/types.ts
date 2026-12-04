@@ -687,6 +687,8 @@ export type ProcedureStep = {
   title: string
   instruction: string
   criteria: string | null
+  inputs: string | null
+  outputs: string | null
   responsibleIds: string[]
   responsibles: Pick<User, 'id' | 'name' | 'isActive'>[]
   createdAt: string
@@ -703,6 +705,9 @@ export type ProcedureIndicator = {
   formula: string
   dataSource: string
   unit: string
+  unitCustom: string | null
+  numerator: string | null
+  denominator: string | null
   reportResponsible: Pick<User, 'id' | 'name' | 'isActive'> | null
   monitorResponsible: Pick<User, 'id' | 'name' | 'isActive'> | null
   greenThreshold: string | null

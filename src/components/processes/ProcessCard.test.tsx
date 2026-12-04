@@ -135,10 +135,30 @@ describe('ProcessMapBand', () => {
     expect(markup).toContain('En pausa')
     expect(markup).toContain('process-arrow')
   })
+
+  it('conserva completos los textos largos del mapa', () => {
+    const longName = 'Gestión integral de continuidad operativa y coordinación interáreas'
+    const longCode = 'PROCESO-ESTRATEGICO-2026-01'
+    const longDescription = 'Coordina capacidades, responsables y controles para sostener la operación ante cambios y escenarios de alta complejidad.'
+    const markup = renderToStaticMarkup(
+      <ProcessMapBand
+        band={band}
+        processes={[{ ...process, name: longName, code: longCode, description: longDescription }]}
+        canCreate
+        onOpenProcess={vi.fn()}
+        onCreateProcess={vi.fn()}
+        onDeleteProcess={vi.fn()}
+      />,
+    )
+
+    expect(markup).toContain(longName)
+    expect(markup).toContain(longCode)
+    expect(markup).toContain(longDescription)
+  })
 })
 
 describe('ProcessMapFeedback', () => {
-  it('muestra el error de una acci�n del mapa (p. ej. eliminar) como alerta visible', () => {
+  it('muestra el error de una acci�n del mapa (p. ej. eliminar) como alerta visible', () => {
     const markup = renderToStaticMarkup(
       <ProcessMapFeedback notice="" error="No se puede eliminar el proceso porque tiene historial de cambios." />,
     )
@@ -148,7 +168,7 @@ describe('ProcessMapFeedback', () => {
     expect(markup).not.toContain('role="status"')
   })
 
-  it('muestra las confirmaciones con role status y silencia los estados vac�os', () => {
+  it('muestra las confirmaciones con role status y silencia los estados vac�os', () => {
     const markup = renderToStaticMarkup(<ProcessMapFeedback notice="Proceso eliminado correctamente." error="" />)
 
     expect(markup).toContain('role="status"')

@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { calendarDateToUtc, isCalendarDate } from './calendar-dates.js'
+import { sanitizeRichTextHtml } from './rich-text.js'
 
 export const roleSchema = z.enum(['SUPERUSER', 'COMPANY_ADMIN', 'COMPANY_USER'])
 export const statusSchema = z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED', 'CLOSED'])
@@ -111,7 +112,7 @@ const companyDataSchema = z.object({
   name: z.string().trim().min(2).max(120),
   identification: z.string().trim().min(3).max(40),
   industry: z.string().trim().min(2).max(80),
-  description: z.string().trim().min(3).max(5000),
+  description: z.string().transform((value) => sanitizeRichTextHtml(value)).pipe(z.string().trim().min(3).max(5000)),
 })
 
 export const companyCreateSchema = companyDataSchema.extend({
@@ -301,6 +302,8 @@ export const procedureStepSchema = z.object({
   title: procedureText(160),
   instruction: procedureText(10000),
   criteria: z.string().trim().max(5000).nullable().optional(),
+  inputs: z.string().trim().max(5000).nullable().optional(),
+  outputs: z.string().trim().max(5000).nullable().optional(),
   responsibleIds: procedureStepResponsibleIds.optional(),
 }).strict()
 
@@ -1179,7 +1182,12 @@ export const riskApprovalQuerySchema = z.object({
   status: z.enum(['PENDING', 'APPROVED', 'REJECTED', 'OUTDATED']).optional(),
 })
 
-export const procedureIndicatorCreateSchema = processIndicatorCreateSchema
+export const procedureIndicatorCreateSchema = processIndicatorCreateSchema.extend({
+  // Nullable para conservar y editar indicadores creados antes del desglose de fórmula.
+  unitCustom: kpiNullableText(80),
+  numerator: kpiNullableText(1000),
+  denominator: kpiNullableText(1000),
+})
 export const procedureIndicatorUpdateSchema = procedureIndicatorCreateSchema.partial().refine(
   (value) => Object.keys(value).length > 0,
   'At least one procedure indicator field is required',

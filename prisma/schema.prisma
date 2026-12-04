@@ -1269,6 +1269,8 @@ model ProcedureStep {
   title        String
   instruction  String
   criteria     String?
+  inputs       String?
+  outputs      String?
   procedure    Procedure                  @relation(fields: [procedureId], references: [id], onDelete: Cascade)
   responsibles ProcedureStepResponsible[]
   createdAt    DateTime                   @default(now())
@@ -1301,6 +1303,9 @@ model ProcedureIndicator {
   formula              String
   dataSource           String
   unit                 String
+  unitCustom           String?
+  numerator            String?
+  denominator          String?
   reportResponsibleId  String?
   monitorResponsibleId String?
   greenThreshold       String?

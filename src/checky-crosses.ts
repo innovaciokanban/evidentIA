@@ -160,13 +160,17 @@ export function buildCrossStrategyEntries(
       hiddenSuggestionIds.add(proposal.id)
     }
 
-    if (blocks.length === 0) continue
+    // Los rechazos siguen llegando desde el servidor para conservar trazabilidad, pero no son
+    // estrategias visibles en Checky. Si era el único bloque del cruce, también desaparecen sus
+    // factores y la tarjeta completa; una decisión fallida nunca llega aquí porque no cambia el estado.
+    const visibleBlocks = blocks.filter((block) => block.status !== 'REJECTED')
+    if (visibleBlocks.length === 0) continue
     entries.push({
       cross,
       crossType,
       group: cross.origin === 'AI' ? 'ai' : 'user',
       originLabel: crossStrategyOriginLabels[cross.origin],
-      blocks,
+      blocks: visibleBlocks,
     })
   }
 

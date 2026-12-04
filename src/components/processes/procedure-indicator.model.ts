@@ -1,8 +1,13 @@
 import type { ProcedureIndicator } from '../../types'
 import type { KpiIndicatorDraft } from './KpiForm'
 import { kpiMissingFields, type KpiUser } from './process-kpi.model'
+import { isProcedureIndicatorKnownUnit, procedureIndicatorOtherUnit, procedureIndicatorRatioUnits } from './procedure-indicator.constants'
 
-export type ProcedureIndicatorDraft = KpiIndicatorDraft
+export type ProcedureIndicatorDraft = KpiIndicatorDraft & {
+  numerator: string
+  denominator: string
+  unitCustom: string
+}
 
 export type ProcedureIndicatorEntry = {
   key: string
@@ -26,6 +31,19 @@ export const emptyProcedureIndicatorDraft: ProcedureIndicatorDraft = {
   baselineValue: '',
   measurementMethod: '',
   deadline: '',
+  numerator: '',
+  denominator: '',
+  unitCustom: '',
+}
+
+export const procedureIndicatorDisplayUnitOf = (draft: Pick<ProcedureIndicatorDraft, 'unit' | 'unitCustom'>) => draft.unit === procedureIndicatorOtherUnit ? draft.unitCustom : draft.unit
+
+export const procedureIndicatorFormulaOf = (draft: Pick<ProcedureIndicatorDraft, 'unit' | 'unitCustom' | 'numerator' | 'denominator' | 'formula'>) => {
+  const numerator = draft.numerator.trim()
+  const denominator = draft.denominator.trim()
+  if (!numerator) return draft.formula.trim()
+  if (!denominator) return numerator
+  return draft.unit === 'Porcentaje' ? `(${numerator} / ${denominator}) × 100` : `${numerator} / ${denominator}`
 }
 
 export const procedureIndicatorEntryFromIndicator = (indicator: ProcedureIndicator): ProcedureIndicatorEntry => ({
@@ -38,7 +56,7 @@ export const procedureIndicatorEntryFromIndicator = (indicator: ProcedureIndicat
     target: indicator.target,
     formula: indicator.formula,
     dataSource: indicator.dataSource,
-    unit: indicator.unit,
+    unit: isProcedureIndicatorKnownUnit(indicator.unit) ? indicator.unit : procedureIndicatorOtherUnit,
     reportResponsibleId: indicator.reportResponsible?.id ?? '',
     monitorResponsibleId: indicator.monitorResponsible?.id ?? '',
     greenThreshold: indicator.greenThreshold ?? '',
@@ -47,6 +65,9 @@ export const procedureIndicatorEntryFromIndicator = (indicator: ProcedureIndicat
     baselineValue: indicator.baselineValue ?? '',
     measurementMethod: indicator.measurementMethod ?? '',
     deadline: indicator.deadline ? indicator.deadline.slice(0, 10) : '',
+    numerator: indicator.numerator ?? '',
+    denominator: indicator.denominator ?? '',
+    unitCustom: indicator.unitCustom ?? (isProcedureIndicatorKnownUnit(indicator.unit) ? '' : indicator.unit),
   },
 })
 
@@ -57,9 +78,12 @@ export function procedureIndicatorPayloadOf(draft: ProcedureIndicatorDraft) {
     description: draft.description.trim(),
     frequency: draft.frequency.trim(),
     target: draft.target.trim(),
-    formula: draft.formula.trim(),
+    formula: procedureIndicatorFormulaOf(draft),
     dataSource: draft.dataSource.trim(),
-    unit: draft.unit.trim(),
+    unit: procedureIndicatorDisplayUnitOf(draft).trim(),
+    unitCustom: draft.unit === procedureIndicatorOtherUnit ? draft.unitCustom.trim() || null : null,
+    numerator: text(draft.numerator),
+    denominator: text(draft.denominator),
     reportResponsibleId: draft.reportResponsibleId || null,
     monitorResponsibleId: draft.monitorResponsibleId || null,
     greenThreshold: text(draft.greenThreshold),
@@ -67,12 +91,19 @@ export function procedureIndicatorPayloadOf(draft: ProcedureIndicatorDraft) {
     redThreshold: text(draft.redThreshold),
     baselineValue: text(draft.baselineValue),
     measurementMethod: text(draft.measurementMethod),
-    deadline: text(draft.deadline),
   }
 }
 
-export function procedureIndicatorMissingFields(draft: ProcedureIndicatorDraft): string[] {
-  return kpiMissingFields(draft)
+export function procedureIndicatorMissingFields(draft: ProcedureIndicatorDraft, editing = false): string[] {
+  const missing = kpiMissingFields(draft).filter((field) => field !== 'fórmula' && field !== 'unidad')
+  const displayUnit = procedureIndicatorDisplayUnitOf(draft).trim()
+  const generatedFormula = procedureIndicatorFormulaOf(draft)
+  if (!displayUnit) missing.push('unidad')
+  if (draft.unit === procedureIndicatorOtherUnit && !draft.unitCustom.trim()) missing.push('unidad personalizada')
+  if (!draft.numerator.trim() && !editing && !draft.formula.trim()) missing.push('numerador')
+  if (procedureIndicatorRatioUnits.has(draft.unit) && draft.numerator.trim() && !draft.denominator.trim()) missing.push('denominador')
+  if (!generatedFormula && (editing || draft.numerator.trim())) missing.push('fórmula')
+  return missing
 }
 
 export type ProcedureIndicatorUser = KpiUser
