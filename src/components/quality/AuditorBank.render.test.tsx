@@ -62,6 +62,8 @@ describe('AuditorBank frontend', () => {
     const markup = renderToStaticMarkup(<AuditorCompetencyForm draft={{ name: '', level: '1', evidence: '' }} editing={false} saving={false} error="" onChange={noop} onSubmit={noop} onClose={noop} />)
     expect(markup).toContain('value="5"')
     expect(markup).toContain('Evidencia o experiencia')
+    expect(markup).toContain('Documentos de soporte')
+    expect(markup).toContain('multiple')
     expect(markup).toContain('Añadir competencia')
   })
 })

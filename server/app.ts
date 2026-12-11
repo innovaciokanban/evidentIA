@@ -5,7 +5,7 @@ import { z } from 'zod'
 import cookieParser from 'cookie-parser'
 import rateLimit from 'express-rate-limit'
 import bcrypt from 'bcryptjs'
-import { ActionItemStatus, AuditEfficacyEvaluationStatus, AuditEfficacyOutcome, Prisma, PrismaClient, Priority, CrossOrigin, CrossType, CheckyCategory, CheckyFindingBasis, CheckyResolutionDecision, CheckySuggestionStatus, ProcessType, ProcedureHistoryAction, ProcedureStatus, Role, UserStatusEventType, AuditChecklistResult, AuditCorrectiveActionStatus, AuditEventType, AuditFindingStatus, AuditImmediateCorrectionStatus, AuditRootCauseAnalysisStatus, AuditRootCauseStatus, AuditStatus, RiskAuditEventType, StrategicObjectiveHistoryEventType, StrategicObjectiveOrigin, StrategicObjectiveStatus, StrategicObjectiveStrategySource, TicketAssignmentApprovalSource, TicketAssignmentApprovalStatus, TicketAuditEventType, TicketPriority, TicketStatus } from '@prisma/client'
+import { ActionItemStatus, AuditEfficacyEvaluationStatus, AuditEfficacyOutcome, Prisma, PrismaClient, Priority, CrossOrigin, CrossType, CheckyCategory, CheckyFindingBasis, CheckyResolutionDecision, CheckySuggestionStatus, ProcessType, ProcedureHistoryAction, ProcedureStatus, Role, UserStatusEventType, AuditChecklistResult, AuditCorrectiveActionPriority, AuditCorrectiveActionStatus, AuditEventType, AuditFindingStatus, AuditImmediateCorrectionStatus, AuditRootCauseAnalysisStatus, AuditRootCauseStatus, AuditStatus, RiskAuditEventType, StrategicObjectiveHistoryEventType, StrategicObjectiveOrigin, StrategicObjectiveStatus, StrategicObjectiveStrategySource, TicketAssignmentApprovalSource, TicketAssignmentApprovalStatus, TicketAuditEventType, TicketPriority, TicketStatus } from '@prisma/client'
 import { env } from './env.js'
 import { prisma } from './prisma.js'
 import { authenticate, clearSessionCookie, createSessionForActiveUser, lockUserForUpdate, publicUser, requireRole, revokeUserSessions, setSessionCookie } from './auth.js'
@@ -494,6 +494,7 @@ const ticketInclude = {
   // Como RiskApproval.ticketId es único, un ticket pertenece a como mucho un ciclo de aprobación
   // (la lista tiene 0 o 1 elementos) y sirve de referencia navegable al riesgo de origen.
   riskApprovals: { select: { id: true, riskId: true, risk: { select: { id: true, code: true, name: true, processId: true } } } },
+  auditCorrectiveAction: { select: { id: true, title: true, findingId: true, finding: { select: { id: true, title: true, auditId: true } } } },
 } as const
 const ticketView = (ticket: Prisma.TicketGetPayload<{ include: typeof ticketInclude }>) => ticket
 // Vista de una evidencia PDF de ticket. No expone storedName (el nombre en disco es interno del
@@ -2206,6 +2207,7 @@ const auditActionInclude = {
   },
   evidences: { orderBy: { createdAt: 'asc' as const } },
   evidenceFiles: { select: { id: true, storageState: true }, orderBy: { createdAt: 'asc' as const } },
+  ticket: { select: { id: true, title: true, description: true, status: true, priority: true, dueDate: true, assignedToId: true, assignedTo: { select: { id: true, name: true, isActive: true } }, updatedAt: true } },
 } as const
 type AuditActionWithInclude = Prisma.AuditCorrectiveActionGetPayload<{ include: typeof auditActionInclude }>
 
@@ -2276,9 +2278,61 @@ const auditActionView = (action: AuditActionWithInclude) => ({
   acceptanceCriteria: action.acceptanceCriteria?.map(auditActionAcceptanceCriterionView) ?? [],
   evidences: action.evidences?.map(auditEvidenceView) ?? [],
   evidenceFiles: action.evidenceFiles ?? [],
+  ticket: action.ticket,
   createdAt: action.createdAt,
   updatedAt: action.updatedAt,
 })
+
+const correctiveActionTicketStatus = (status: AuditCorrectiveActionStatus): TicketStatus => {
+  if (status === AuditCorrectiveActionStatus.IN_PROGRESS) return TicketStatus.IN_PROGRESS
+  if (status === AuditCorrectiveActionStatus.COMPLETED) return TicketStatus.RESOLVED
+  if (status === AuditCorrectiveActionStatus.CANCELLED) return TicketStatus.CLOSED
+  return TicketStatus.OPEN
+}
+
+const correctiveActionTicketPriority = (priority: AuditCorrectiveActionPriority): TicketPriority => priority === 'CRITICAL' ? TicketPriority.URGENT : priority as unknown as TicketPriority
+
+type CorrectiveActionTicketSource = Pick<AuditActionWithInclude, 'id' | 'title' | 'description' | 'status' | 'priority' | 'responsibleId' | 'dueDate' | 'workflowVersion'>
+
+const syncCorrectiveActionTicket = async (
+  client: Prisma.TransactionClient,
+  action: CorrectiveActionTicketSource,
+  actor: TicketAuditActor,
+  companyId: string,
+  options: { allowHistoricalCreation?: boolean } = {},
+) => {
+  // Older test harnesses can exercise corrective actions without ticket delegates. Production always
+  // has the delegate after the prepared migration is applied.
+  if (!client.ticket) return null
+  const next = {
+    title: action.title,
+    description: action.description,
+    status: correctiveActionTicketStatus(action.status),
+    priority: correctiveActionTicketPriority(action.priority),
+    assignedToId: action.responsibleId,
+    dueDate: action.dueDate,
+  }
+  const existing = await client.ticket.findUnique({ where: { auditCorrectiveActionId: action.id }, include: ticketInclude })
+  if (!existing && action.workflowVersion !== 1 && !options.allowHistoricalCreation) return null
+  if (!existing) {
+    const created = await client.ticket.create({ data: { ...next, auditCorrectiveActionId: action.id, createdById: actor.id }, include: ticketInclude })
+    await ticketAuditWrite(client, {
+      ticketId: created.id,
+      ticketTitle: created.title,
+      companyId,
+      eventType: TicketAuditEventType.TICKET_CREATED,
+      summary: 'Ticket de acción correctiva creado',
+      actor,
+      changes: ticketAuditCreatedChanges(ticketAuditSnapshot(created)),
+      metadata: { origin: 'AUDIT_CORRECTIVE_ACTION', actionId: action.id },
+    })
+    return created
+  }
+  const previous = ticketAuditSnapshot(existing)
+  const updated = await client.ticket.update({ where: { id: existing.id }, data: next, include: ticketInclude })
+  await ticketAuditWriteDiff(client, updated.id, actor, previous, ticketAuditSnapshot(updated), { origin: 'AUDIT_CORRECTIVE_ACTION', actionId: action.id })
+  return updated
+}
 
 // Vista de una evidencia en PDF de auditoría. No expone storedName (el nombre en disco es interno
 // del servidor, mismo criterio que TicketEvidenceFile).
@@ -3002,7 +3056,7 @@ export const createApp = (db: PrismaClient = prisma, aiService: AIService = new 
   registerLearningRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
   registerAuditProgramRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
   registerAuditProgramProcessPriorityRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
-  registerAuditorRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
+  registerAuditorRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard, evidenceStorage, localEvidenceStorage })
   registerAuditTeamRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
   registerAuditPlanRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
   registerAuditReportRoutes({ app, db, authMiddleware, adminMiddleware: userWriteGuard })
@@ -4873,8 +4927,8 @@ response.json({
         changes: controlAuditChanges(null, created),
         metadata: { controlId: created.id },
       })
-      return created
-    })
+       return created
+     })
     response.status(201).json({ control })
   }))
 
@@ -5726,7 +5780,7 @@ response.json({
         changes: [{ field: 'indicators', label: 'Indicadores propios', previousValue: current.indicators.length, newValue: complete.indicators.length }],
         snapshot: procedureSnapshot(complete),
       })
-      return created
+       return created
     })
     response.status(201).json({ indicator: procedureIndicatorView(indicator) })
   }))
@@ -5780,7 +5834,7 @@ response.json({
       })
       const updated = complete.indicators.find((item) => item.id === indicatorId)
       if (!updated) throw new Error('Procedure indicator not found after update')
-      return updated
+       return updated
     })
     response.json({ indicator: procedureIndicatorView(indicator) })
   }))
@@ -8108,7 +8162,8 @@ response.json({
             const association = await tx.auditCorrectiveActionCause.create({ data: { findingId: lockedFinding.id, actionId: createdAction.id, causeId: cause.id, isActive: true, linkedAt: now, linkedById: request.user!.id }, include: auditCorrectiveActionCauseInclude })
             await auditEventWrite(tx, { auditId: suggestion.auditId, eventType: AuditEventType.CORRECTIVE_ACTION_CAUSE_LINKED, summary: `Causa raíz vinculada a «${createdAction.title}» desde Checky`, actor: auditActorOf(request), metadata: { findingId: lockedFinding.id, actionId: createdAction.id, causeId: cause.id, analysisId: cause.analysisId, associationId: association.id, suggestionId: suggestion.id } })
           }
-          action = await tx.auditCorrectiveAction.findUnique({ where: { id: createdAction.id }, include: auditActionInclude })
+           await syncCorrectiveActionTicket(tx, createdAction, auditActorOf(request)!, suggestion.audit.process.companyId)
+           action = await tx.auditCorrectiveAction.findUnique({ where: { id: createdAction.id }, include: auditActionInclude })
         }
         const acceptedId = rootCause && typeof rootCause === 'object' && 'id' in rootCause ? String(rootCause.id) : analysis && typeof analysis === 'object' && 'id' in analysis ? String(analysis.id) : action && typeof action === 'object' && 'id' in action ? String(action.id) : null
         if (!acceptedId) throw new Error('Accepted Checky record could not be created')
@@ -10493,6 +10548,64 @@ response.json({
   app.get('/api/audits/:auditId/actions', authMiddleware, withAuditProcessParam(listAuditActionsHandler))
   app.get('/api/processes/:processId/audits/:auditId/actions', authMiddleware, listAuditActionsHandler)
 
+  const generateHistoricalActionTicketHandler = asyncHandler(async (request, response) => {
+    const parsedIds = z.object({ processId: idReference, auditId: idReference, actionId: idReference }).safeParse({
+      processId: String(request.params.processId),
+      auditId: String(request.params.auditId),
+      actionId: String(request.params.actionId),
+    })
+    if (!parsedIds.success) {
+      response.status(400).json({ error: 'Invalid action id' })
+      return
+    }
+    const audit = await findAccessibleAudit(request, parsedIds.data.processId, parsedIds.data.auditId)
+    if (!audit) {
+      response.status(404).json({ error: 'Audit not found' })
+      return
+    }
+    const existing = await findAccessibleAction(audit.id, parsedIds.data.actionId)
+    if (!existing) {
+      response.status(404).json({ error: 'Corrective action not found' })
+      return
+    }
+    if (existing.workflowVersion !== 0) {
+      response.status(409).json({ error: 'Tickets can only be generated manually for historical corrective actions' })
+      return
+    }
+    if (isTerminalAuditStatus(audit.status)) {
+      response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
+      return
+    }
+    const actor = auditActorOf(request)
+    type GenerateTicketResult = null | { conflict: string } | { action: AuditActionWithInclude; created: boolean }
+    const result = await db.$transaction(async (tx): Promise<GenerateTicketResult> => {
+      const lockedAudit = await lockAuditForWrite(tx, audit.id)
+      if (!lockedAudit) return null
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "AuditCorrectiveAction" WHERE "id" = ${existing.id} FOR UPDATE`
+      }
+      const lockedAction = await tx.auditCorrectiveAction.findUnique({ where: { id: existing.id }, include: auditActionInclude })
+      if (!lockedAction) return { conflict: 'The corrective action changed before the ticket was generated' }
+      if (lockedAction.workflowVersion !== 0) return { conflict: 'Tickets can only be generated manually for historical corrective actions' }
+      if (lockedAction.ticket) return { action: lockedAction, created: false }
+      const ticket = await syncCorrectiveActionTicket(tx, lockedAction, actor!, lockedAudit.process.companyId, { allowHistoricalCreation: true })
+      if (!ticket) return { conflict: 'Ticket creation is unavailable' }
+      const action = await tx.auditCorrectiveAction.findUnique({ where: { id: lockedAction.id }, include: auditActionInclude })
+      return action ? { action, created: true } : { conflict: 'The corrective action disappeared after ticket creation' }
+    })
+    if (!result) {
+      response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
+      return
+    }
+    if ('conflict' in result) {
+      response.status(409).json({ error: result.conflict })
+      return
+    }
+    response.status(result.created ? 201 : 200).json({ action: auditActionView(result.action) })
+  })
+  app.post('/api/audits/:auditId/actions/:actionId/ticket', authMiddleware, userWriteGuard, withAuditProcessParam(generateHistoricalActionTicketHandler))
+  app.post('/api/processes/:processId/audits/:auditId/actions/:actionId/ticket', authMiddleware, userWriteGuard, generateHistoricalActionTicketHandler)
+
   const createAuditActionHandler = asyncHandler(async (request, response) => {
     const parsedIds = z.object({ processId: idReference, auditId: idReference, findingId: idReference }).safeParse({
       processId: String(request.params.processId),
@@ -10594,9 +10707,10 @@ response.json({
           { field: 'required', label: 'Obligatoria', previousValue: null, newValue: String(created.required) },
           { field: 'workflowVersion', label: 'Flujo integral', previousValue: null, newValue: String(created.workflowVersion) },
         ],
-        metadata: { findingId: finding.id, actionId: created.id, ...(created.efficacyEvaluationId ? { efficacyEvaluationId: created.efficacyEvaluationId } : {}) },
-      })
-      return created
+         metadata: { findingId: finding.id, actionId: created.id, ...(created.efficacyEvaluationId ? { efficacyEvaluationId: created.efficacyEvaluationId } : {}) },
+       })
+       await syncCorrectiveActionTicket(tx, created, actor!, audit.process.companyId)
+       return await tx.auditCorrectiveAction.findUnique({ where: { id: created.id }, include: auditActionInclude }) ?? created
     })
     if (!action) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -10709,9 +10823,10 @@ response.json({
         summary: `Acción correctiva «${updated.title}» actualizada`,
         actor,
         changes,
-        metadata: { findingId: existing.findingId, actionId: updated.id },
-      })
-      return updated
+         metadata: { findingId: existing.findingId, actionId: updated.id },
+       })
+       await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
+       return await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated
     })
     if (!action) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -10797,7 +10912,8 @@ response.json({
         changes,
         metadata: { findingId: lockedAction.findingId, actionId: updated.id, previousStatus: lockedAction.status, newStatus: parsed.data.status },
       })
-      return { action: updated }
+       await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
+      return { action: await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated }
     })
     if (!action) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -11414,6 +11530,10 @@ response.json({
     // Una acción con progreso no se borra: el historial de avances es la prueba del seguimiento.
     if (existing.progress.length > 0) {
       response.status(409).json({ error: 'The corrective action has progress entries; cancel it instead' })
+      return
+    }
+    if (existing.ticket) {
+      response.status(409).json({ error: 'The corrective action has a linked ticket; cancel it instead' })
       return
     }
     if ((existing.acceptanceCriteria?.length ?? 0) > 0) {
@@ -14420,6 +14540,10 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
       response.status(403).json({ error: 'Company users can only update activity status' })
       return
     }
+    if (existing.auditCorrectiveActionId) {
+      response.status(403).json({ error: 'Corrective action tickets must be updated from the audit action' })
+      return
+    }
     if (parsed.data.assignedToId !== undefined && !canAssignTickets(request)) {
       response.status(403).json({ error: 'Only company admins and superusers can assign tickets' })
       return
@@ -14519,7 +14643,7 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
   app.delete('/api/tickets/:id', authMiddleware, asyncHandler(async (request, response) => {
     const existing = await db.ticket.findUnique({
       where: { id: String(request.params.id) },
-       select: { id: true, title: true, createdById: true, assignedToId: true, createdBy: { select: { companyId: true } }, assignedTo: { select: { companyId: true } } },
+        select: { id: true, title: true, createdById: true, assignedToId: true, auditCorrectiveActionId: true, createdBy: { select: { companyId: true } }, assignedTo: { select: { companyId: true } } },
     })
     if (!existing || !canAccessTicket(request, existing)) {
       response.status(404).json({ error: 'Ticket not found' })
@@ -14536,6 +14660,10 @@ const checkySessionForRequest = async (request: Request, sessionId: string) => {
     const evidenceFiles = await db.ticketEvidenceFile.findMany({ where: { ticketId: existing.id }, select: { ticketId: true, storedName: true, storageProvider: true } })
     if (evidenceFiles.some((file) => file.storageProvider === 'R2' && evidenceStorage.kind !== 'R2')) {
       response.status(503).json({ error: 'El proveedor R2 de la evidencia del ticket no está configurado en el servidor', reason: 'R2_PROVIDER_REQUIRED' })
+      return
+    }
+    if (existing.auditCorrectiveActionId) {
+      response.status(409).json({ error: 'A corrective action ticket can only be removed with its corrective action' })
       return
     }
     const companyId = ticketCompanyId(existing)

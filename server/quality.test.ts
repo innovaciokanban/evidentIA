@@ -116,6 +116,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
   const storedEfficacyEvidenceFileLinks: Array<Record<string, unknown>> = []
   const storedAuditCheckySuggestions: Array<Record<string, unknown>> = []
   const storedAuditFollowUps: Array<Record<string, unknown>> = []
+  const storedTickets: Array<Record<string, unknown>> = []
   let auditSeq = 0
   let findingSeq = 0
   let evidenceSeq = 0
@@ -173,6 +174,10 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
       .map((criterion) => ({ ...criterion, createdBy: userView(criterion.createdById), completedBy: userView(criterion.completedById) })),
     evidences: storedEvidences.filter((evidence) => evidence.actionId === action.id),
     evidenceFiles: storedFiles.filter((file) => file.actionId === action.id),
+    ticket: storedTickets.find((ticket) => ticket.auditCorrectiveActionId === action.id) ? (() => {
+      const ticket = storedTickets.find((item) => item.auditCorrectiveActionId === action.id)!
+      return { id: ticket.id, title: ticket.title, status: ticket.status, priority: ticket.priority, dueDate: ticket.dueDate, assignedToId: ticket.assignedToId }
+    })() : null,
   })
   const correctionView = (correction: Record<string, unknown>) => ({
     ...correction,
@@ -682,6 +687,24 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
         return { id: where.id }
       }),
     },
+    ticket: {
+      findUnique: vi.fn(async ({ where }: { where: { id?: string; auditCorrectiveActionId?: string } }) => {
+        const found = storedTickets.find((ticket) => where.id ? ticket.id === where.id : ticket.auditCorrectiveActionId === where.auditCorrectiveActionId)
+        if (!found) return null
+        return { ...found, assignedTo: userView(found.assignedToId), actionItem: null, riskApprovals: [], auditCorrectiveAction: null }
+      }),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        const ticket: Record<string, unknown> = { id: `cmticket${String(storedTickets.length + 1).padStart(20, '0')}`, createdAt: new Date(), updatedAt: new Date(), ...data }
+        storedTickets.push(ticket)
+        return { ...ticket, assignedTo: userView(ticket.assignedToId), actionItem: null, riskApprovals: [], auditCorrectiveAction: null }
+      }),
+      update: vi.fn(async ({ where, data }: { where: { id: string }; data: Record<string, unknown> }) => {
+        const ticket = storedTickets.find((item) => item.id === where.id)
+        if (!ticket) throw new Error('Ticket not found')
+        Object.assign(ticket, data, { updatedAt: new Date() })
+        return { ...ticket, assignedTo: userView(ticket.assignedToId), actionItem: null, riskApprovals: [], auditCorrectiveAction: null }
+      }),
+    },
     auditActionAcceptanceCriterion: {
       findMany: vi.fn(async ({ where }: { where?: AnyWhere } = {}) => storedAcceptanceCriteria.filter((criterion) => !where?.actionId || criterion.actionId === where.actionId).map((criterion) => ({ ...criterion, createdBy: userView(criterion.createdById), completedBy: userView(criterion.completedById) }))),
       findFirst: vi.fn(async ({ where }: { where?: AnyWhere } = {}) => {
@@ -1117,7 +1140,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
   }
   db.$queryRaw = vi.fn(async () => [{ locked: true }])
   db.$transaction = vi.fn(async (fn: (client: Record<string, unknown>) => Promise<unknown>) => {
-    const collections = [storedAudits, storedFindings, storedEvidences, storedEvents, storedChecklists, storedItems, storedActions, storedAcceptanceCriteria, storedProgress, storedCorrections, storedRootCauseAnalyses, storedRootCauses, storedFiveWhySteps, storedActionCauseLinks, storedFiles, storedOperations, storedAuditProcesses, storedAuditProcedures, storedAuditPlans, storedAuditActivities, storedEfficacyEvaluations, storedEfficacyCriterionResults, storedEfficacyProgress, storedEfficacyEvidenceLinks, storedEfficacyEvidenceFileLinks, storedAuditCheckySuggestions]
+    const collections = [storedAudits, storedFindings, storedEvidences, storedEvents, storedChecklists, storedItems, storedActions, storedAcceptanceCriteria, storedProgress, storedCorrections, storedRootCauseAnalyses, storedRootCauses, storedFiveWhySteps, storedActionCauseLinks, storedFiles, storedOperations, storedAuditProcesses, storedAuditProcedures, storedAuditPlans, storedAuditActivities, storedEfficacyEvaluations, storedEfficacyCriterionResults, storedEfficacyProgress, storedEfficacyEvidenceLinks, storedEfficacyEvidenceFileLinks, storedAuditCheckySuggestions, storedTickets]
     const snapshots = collections.map((collection) => collection.map((row) => ({ ...row })))
     try {
       return await fn(db)
@@ -1159,6 +1182,7 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
     storedEfficacyEvidenceLinks,
     storedEfficacyEvidenceFileLinks,
     storedAuditCheckySuggestions,
+    storedTickets,
   }
 }
 
@@ -1888,6 +1912,60 @@ describe('quality assurance API', () => {
     const verified = await agent.post(`/api/audits/${auditId}/findings/${finding.id}/status`).send({ status: 'VERIFIED' })
     expect(verified.status).toBe(200)
     expect(verified.body.finding).toMatchObject({ status: 'VERIFIED' })
+  })
+
+  it('generates a ticket only on demand for a historical action and keeps it idempotent', async () => {
+    const { db, storedActions, storedTickets } = makeQualityDb()
+    const agent = await loggedIn(db)
+    const auditId = await createStartedAudit(agent)
+    const finding = await createFinding(agent, auditId)
+    const historicalAction = {
+      id: 'cmhistoricalaction000000001',
+      findingId: finding.id,
+      title: 'Acción histórica completada',
+      description: 'Acción registrada antes del flujo integral.',
+      objective: null,
+      implementationPlan: null,
+      resources: null,
+      observations: 'Se completó antes de la integración de tickets.',
+      responsibleId: admin.id,
+      priority: 'CRITICAL',
+      status: 'OPEN',
+      required: true,
+      evidenceRequired: false,
+      progressPercent: 100,
+      workflowVersion: 0,
+      dueDate: new Date('2026-02-15T00:00:00.000Z'),
+      completedAt: null,
+      createdAt: new Date('2026-02-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-02-10T00:00:00.000Z'),
+    }
+    storedActions.push(historicalAction)
+    expect(storedTickets).toHaveLength(0)
+
+    const edited = await agent.patch(`/api/audits/${auditId}/actions/${historicalAction.id}`).send({ title: 'Acción histórica actualizada' })
+    expect(edited.status).toBe(200)
+    expect(storedTickets).toHaveLength(0)
+    const started = await agent.post(`/api/audits/${auditId}/actions/${historicalAction.id}/status`).send({ status: 'IN_PROGRESS' })
+    expect(started.status).toBe(200)
+    expect(storedTickets).toHaveLength(0)
+
+    const generated = await agent.post(`/api/audits/${auditId}/actions/${historicalAction.id}/ticket`)
+    expect(generated.status).toBe(201)
+    expect(generated.body.action).toMatchObject({ title: 'Acción histórica actualizada', status: 'IN_PROGRESS' })
+    expect(generated.body.action.ticket).toMatchObject({ status: 'IN_PROGRESS', priority: 'URGENT', assignedToId: admin.id })
+    expect(storedTickets).toHaveLength(1)
+
+    const repeated = await agent.post(`/api/audits/${auditId}/actions/${historicalAction.id}/ticket`)
+    expect(repeated.status).toBe(200)
+    expect(repeated.body.action.ticket.id).toBe(generated.body.action.ticket.id)
+    expect(storedTickets).toHaveLength(1)
+
+    const readOnly = await loggedIn(makeQualityDb('COMPANY_USER').db, companyUser.email)
+    expect((await readOnly.post(`/api/audits/${auditId}/actions/${historicalAction.id}/ticket`)).status).toBe(403)
+    const foreign = await loggedIn(makeQualityDb('COMPANY_ADMIN', otherCompanyId).db, foreignAdmin.email)
+    expect((await foreign.post(`/api/audits/${auditId}/actions/${historicalAction.id}/ticket`)).status).toBe(404)
+    expect(storedActions).toHaveLength(1)
   })
 
   it('manages integral action planning, criteria, progress, evidence and explicit completion', async () => {

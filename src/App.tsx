@@ -433,7 +433,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         {view === 'approvals' && <ApprovalsHub user={user} initialApprovalId={approvalFocusId} onConsumeInitialApprovalId={consumeApprovalFocus} initialAssignmentTicketId={assignmentApprovalTicketId} onConsumeInitialAssignmentTicketId={consumeAssignmentApprovalTicketId} onOpenRisk={openRisk} onOpenTicket={openTicket} onChanged={() => void refreshInbox()} />}
         {view === 'diagnostics' && <DiagnosticsPage user={user} onDiagnosticActiveChange={setDiagnosticActive} diagStage={diagStage} onDiagStageChange={setDiagStage} />}
         {view === 'processes' && <ProcessesPage user={user} riskIntent={riskIntent} onConsumeRiskIntent={consumeRiskIntent} onOpenApproval={openApproval} onOpenTicket={openTicket} onOpenCompanyDiagnostics={openCompanyDiagnostics} />}
-        {view === 'quality' && <QualityPage user={user} qualityIntent={qualityIntent} />}
+        {view === 'quality' && <QualityPage user={user} qualityIntent={qualityIntent} onOpenTicket={openTicket} />}
         {view === 'learning' && <LearningPage user={user} />}
         {(view === 'companies' || view === 'swot' || view === 'recommendations' || view === 'action-plans') && (
           <Companies user={user} intent={companiesIntent} onConsumeIntent={consumeCompaniesIntent} diagnosticActive={diagnosticActive} onDiagnosticActiveChange={setDiagnosticActive} diagStage={diagStage} onDiagStageChange={setDiagStage} />
@@ -2079,7 +2079,8 @@ export function TicketDetail({ ticket, user, onEdit, onDelete, onClose, onOpenRi
     <div className="drawer-backdrop centered-backdrop ticket-detail-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><aside className="drawer detail-drawer ticket-detail-modal" role="dialog" aria-modal="true" aria-labelledby="ticket-detail-title" onMouseDown={(event) => event.stopPropagation()}>
       <div className="drawer-heading"><div><p className="eyebrow">DETALLE DEL TICKET</p><h2 id="ticket-detail-title">{ticket.title}</h2><small>#{ticket.id.slice(-6).toUpperCase()}</small></div><button type="button" className="icon-button" onClick={onClose} aria-label="Cerrar detalle del ticket">×</button></div>
       <div className="detail-badges"><Badge type="status" value={ticket.status} /><Badge type="priority" value={ticket.priority} /></div>
-      <div className="detail-section"><p className="detail-label">Descripción</p><p className="detail-description">{ticket.description}</p></div>
+       <div className="detail-section"><p className="detail-label">Descripción</p><p className="detail-description">{ticket.description}</p></div>
+       {ticket.auditCorrectiveAction && <div className="detail-section"><p className="detail-label">ACCIÓN CORRECTIVA DE ORIGEN</p><strong>{ticket.auditCorrectiveAction.title}</strong><p className="detail-description">Hallazgo: {ticket.auditCorrectiveAction.finding.title}</p><span className="muted">La información se sincroniza desde la acción correctiva.</span></div>}
        {ticket.actionItem?.actionPlan?.strategyTitle && <div className="detail-section"><p className="detail-label">ESTRATEGIA DE ORIGEN</p><strong>{ticket.actionItem.actionPlan.strategyTitle}</strong>{ticket.actionItem.actionPlan.strategyDescription && <p className="detail-description">{ticket.actionItem.actionPlan.strategyDescription}</p>}</div>}
       {originRisk && (
         <div className="detail-section ticket-origin-risk">
@@ -2147,7 +2148,7 @@ export function TicketDetail({ ticket, user, onEdit, onDelete, onClose, onOpenRi
         onRetry={() => void loadHistory()}
         onLoadMore={() => void loadMoreHistory()}
       />
-      <div className="drawer-actions"><button className="button secondary" onClick={onEdit}>Editar</button>{(user.role === 'SUPERUSER' || ticket.createdBy.id === user.id) && <button className="button danger" onClick={onDelete}>Eliminar</button>}</div>
+       <div className="drawer-actions">{!ticket.auditCorrectiveActionId && <button className="button secondary" onClick={onEdit}>Editar</button>}{!ticket.auditCorrectiveActionId && (user.role === 'SUPERUSER' || ticket.createdBy.id === user.id) && <button className="button danger" onClick={onDelete}>Eliminar</button>}</div>
     </aside></div>
   )
 }

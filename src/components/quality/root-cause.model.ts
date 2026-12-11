@@ -2,7 +2,7 @@ import type { AuditFinding, AuditRootCause, AuditRootCauseAnalysis, AuditRootCau
 
 export const rootCauseMethodLabels: Record<AuditRootCauseAnalysisMethod, string> = {
   MANUAL: 'Manual',
-  FIVE_WHYS: 'Five Whys',
+  FIVE_WHYS: '5 porqués',
   ISHIKAWA: 'Ishikawa',
 }
 
@@ -96,7 +96,7 @@ export const rootCauseAnalysisRequirements = (analysis: AuditRootCauseAnalysis):
     { key: 'noPotential', label: 'Sin causas potenciales pendientes', met: potential.length === 0 },
   ]
   if (analysis.methodology === 'FIVE_WHYS') {
-    requirements.push({ key: 'fiveWhySteps', label: 'Pasos Five Whys consecutivos desde 1', met: fiveWhySequenceIssues(analysis.fiveWhySteps).length === 0 })
+    requirements.push({ key: 'fiveWhySteps', label: 'Pasos de 5 porqués consecutivos desde 1', met: fiveWhySequenceIssues(analysis.fiveWhySteps).length === 0 })
   }
   if (analysis.methodology === 'ISHIKAWA') {
     requirements.push({ key: 'ishikawaCategory', label: 'Una causa confirmada con categoría Ishikawa', met: confirmed.some((cause) => Boolean(cause.ishikawaCategory?.trim())) })

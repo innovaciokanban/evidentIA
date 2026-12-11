@@ -333,7 +333,8 @@ model User {
   previousTicketAssignees                        TicketAssignmentApproval[]            @relation("PreviousTicketAssignees")
   ticketAssignmentDecisions                      TicketAssignmentApproval[]            @relation("TicketAssignmentDecisions")
   notifications                                  Notification[]
-  evidenceUploads                                TicketEvidenceFile[]                  @relation("TicketEvidenceUploaders")
+   evidenceUploads                                TicketEvidenceFile[]                  @relation("TicketEvidenceUploaders")
+   auditorCompetencyDocuments                     AuditorCompetencyDocument[]           @relation("AuditorCompetencyDocumentUploaders")
   processChanges                                 ProcessChange[]                       @relation("ProcessChangeActors")
   riskAuditEvents                                RiskAuditEvent[]                      @relation("RiskAuditActors")
   reportResponsibleKpis                          Kpi[]                                 @relation("ReportResponsibleKpis")
@@ -457,10 +458,12 @@ model Ticket {
   createdById         String
   assignedToId        String?
   actionItemId        String?                    @unique
+  auditCorrectiveActionId String?                @unique
   dueDate             DateTime?
   createdBy           User                       @relation("CreatedTickets", fields: [createdById], references: [id], onDelete: Restrict)
   assignedTo          User?                      @relation("AssignedTickets", fields: [assignedToId], references: [id], onDelete: SetNull)
   actionItem          ActionItem?                @relation(fields: [actionItemId], references: [id], onDelete: SetNull)
+  auditCorrectiveAction AuditCorrectiveAction?    @relation(fields: [auditCorrectiveActionId], references: [id], onDelete: Restrict)
   riskApprovals       RiskApproval[]
   assignmentApprovals TicketAssignmentApproval[]
   evidenceFiles       TicketEvidenceFile[]
@@ -650,7 +653,7 @@ model Auditor {
   createdById     String?
   company         Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
   createdBy       User?               @relation("AuditorCreators", fields: [createdById], references: [id], onDelete: SetNull)
-  competencies    AuditorCompetency[]
+   competencies    AuditorCompetency[]
   teamMemberships AuditTeamMember[]
   createdAt       DateTime            @default(now())
   updatedAt       DateTime            @updatedAt
@@ -669,11 +672,29 @@ model AuditorCompetency {
   level     Int
   evidence  String?
   auditor   Auditor  @relation(fields: [auditorId], references: [id], onDelete: Cascade)
+  documents AuditorCompetencyDocument[]
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@unique([auditorId, nameKey])
   @@index([auditorId])
+}
+
+model AuditorCompetencyDocument {
+  id              String                  @id @default(cuid())
+  competencyId    String
+  filename        String
+  storedName      String                  @unique
+  storageProvider EvidenceStorageProvider @default(LOCAL)
+  mimeType        String
+  size            Int
+  uploadedById    String
+  competency      AuditorCompetency       @relation(fields: [competencyId], references: [id], onDelete: Cascade)
+  uploadedBy      User                    @relation("AuditorCompetencyDocumentUploaders", fields: [uploadedById], references: [id], onDelete: Restrict)
+  createdAt       DateTime                @default(now())
+
+  @@index([competencyId, createdAt])
+  @@index([uploadedById])
 }
 
 model QualityDiagnostic {
@@ -2458,6 +2479,7 @@ model AuditCorrectiveAction {
   followUp             AuditFollowUp?                   @relation(fields: [followUpId], references: [id], onDelete: Restrict)
   efficacyEvaluationId String?
   efficacyEvaluation   AuditEfficacyEvaluation?         @relation("EfficacyFollowUpActions", fields: [efficacyEvaluationId], references: [id], onDelete: SetNull)
+  ticket               Ticket?
   createdAt            DateTime                         @default(now())
   updatedAt            DateTime                         @updatedAt
 

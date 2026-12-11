@@ -2,17 +2,12 @@ import { useEffect, useState } from 'react'
 import { api, ApiError } from '../../api'
 import type {
   Audit,
-  AuditChecklistItem,
-  AuditEvidence,
-  AuditEvidenceFile,
-  AuditFinding,
   AuditPlan,
   AuditPlanActivity,
-  AuditPlanActivityResources,
   AuditActivityExecutionResult,
 } from '../../types'
 import { askConfirm } from '../ui/useConfirm'
-import { checklistItemContext, checklistResultLabels, findingSeverityLabels, findingStatusLabels, findingTypeLabels } from './quality.model'
+import { ResourceLinksPanel } from './ResourceLinksPanel'
 
 const executionResultLabels: Record<AuditActivityExecutionResult, string> = {
   SATISFACTORY: 'Satisfactoria',
@@ -236,7 +231,6 @@ export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, re
           {canExecute && inProgress && <div className="audit-plan-activity-actions"><button type="button" className="button secondary small-button" onClick={() => void saveExecution()} disabled={busy}>{busy ? 'Guardando…' : 'Guardar avance'}</button><button type="button" className="button primary small-button" onClick={() => void completeActivity()} disabled={busy}>Completar</button><button type="button" className="button danger small-button" onClick={() => void cancelActivity()} disabled={busy}>Cancelar ejecución</button></div>}
             <ResourceLinks
               audit={audit}
-              resources={activity.resources}
               linkedIds={linkedIds}
               editable={canExecute && inProgress && !busy}
               findingPickerOpen={findingPickerOpen}
@@ -251,120 +245,7 @@ export function AuditPlanActivityExecution({ audit, plan, activity, canWrite, re
   )
 }
 
-function ResourceLinks({ audit, resources, linkedIds, editable, findingPickerOpen, onToggle, onOpenChecklistItem, onOpenFinding, onOpenEvidence }: { audit: Audit; resources?: AuditPlanActivityResources; linkedIds: ResourceIds; editable: boolean; findingPickerOpen: boolean; onToggle: (resource: ResourceKey, id: string) => void; onOpenChecklistItem: (itemId: string) => void; onOpenFinding: (findingId: string) => void; onOpenEvidence: (kind: 'url' | 'pdf', evidenceId: string) => void }) {
-  const checklistItems = (audit.checklists ?? []).flatMap((checklist) => checklist.items)
-  const checklistItemById = new Map(checklistItems.map((item) => [item.id, item]))
-  const evidenceById = new Map((audit.evidences ?? []).map((evidence) => [evidence.id, evidence]))
-  const evidenceFileById = new Map((audit.evidenceFiles ?? []).map((file) => [file.id, file]))
-  const missingLinkedChecklistItems = linkedIds.checklistItems.filter((id) => !checklistItemById.has(id))
-  const relatedFindings = new Map<string, AuditFinding[]>(checklistItems.map((item) => [item.id, (audit.findings ?? []).filter((finding) => finding.itemId === item.id)]))
-  const relatedEvidenceFiles = new Map<string, AuditEvidenceFile[]>(checklistItems.map((item) => [item.id, (audit.evidenceFiles ?? []).filter((file) => file.itemId === item.id)]))
-  const groups: Array<{ key: ResourceKey; items: Array<{ id: string; label: string; detail?: string }>; empty: string }> = [
-    { key: 'checklistItems', items: checklistItems.map((item: AuditChecklistItem) => ({ id: item.id, label: item.description, detail: item.result })), empty: 'No hay ítems de checklist disponibles.' },
-    { key: 'evidences', items: (audit.evidences ?? []).map((evidence: AuditEvidence) => ({ id: evidence.id, label: evidence.name, detail: evidence.url })), empty: 'No hay evidencias URL disponibles.' },
-    { key: 'evidenceFiles', items: (audit.evidenceFiles ?? []).map((file: AuditEvidenceFile) => ({ id: file.id, label: file.filename, detail: file.storageState })), empty: 'No hay archivos PDF disponibles.' },
-    { key: 'findings', items: (audit.findings ?? []).map((finding: AuditFinding) => ({ id: finding.id, label: finding.title, detail: `${finding.type} · ${finding.status}` })), empty: 'No hay hallazgos disponibles.' },
-  ]
-  const linkedTotal = Object.values(resources ?? {}).reduce((total, values) => total + (values?.length ?? 0), 0)
+function ResourceLinks({ audit, linkedIds, editable, findingPickerOpen, onToggle, onOpenChecklistItem, onOpenFinding, onOpenEvidence }: { audit: Audit; linkedIds: ResourceIds; editable: boolean; findingPickerOpen: boolean; onToggle: (resource: ResourceKey, id: string) => void; onOpenChecklistItem: (itemId: string) => void; onOpenFinding: (findingId: string) => void; onOpenEvidence: (kind: 'url' | 'pdf', evidenceId: string) => void }) {
+  return <ResourceLinksPanel audit={audit} linkedIds={linkedIds} editable={editable} findingPickerOpen={findingPickerOpen} onToggle={onToggle} onOpenChecklistItem={onOpenChecklistItem} onOpenFinding={onOpenFinding} onOpenEvidence={onOpenEvidence} />
 
-  return (
-    <div className="audit-plan-resource-links">
-      <div className="audit-plan-resource-heading"><div><strong>Recursos vinculados</strong><span>{linkedTotal} {linkedTotal === 1 ? 'recurso' : 'recursos'} · Los vínculos no modifican el recurso original.</span></div>{editable && <small>Selecciona o deselecciona para guardar</small>}</div>
-      <div className="audit-plan-resource-grid">
-        {groups.map((group) => <fieldset key={group.key} className="audit-plan-resource-group"><legend>{resourceLabels[group.key]} ({linkedIds[group.key].length})</legend>{group.items.length === 0 && group.key !== 'checklistItems' ? <p>{group.empty}</p> : group.key === 'checklistItems' ? (
-          <>
-            {group.items.map((item) => {
-              const linked = linkedIds.checklistItems.includes(item.id)
-              const checklistItem = checklistItemById.get(item.id)
-              const context = checklistItem ? checklistItemContext(checklistItem.criteria ?? '') : null
-              const findings = relatedFindings.get(item.id) ?? []
-              const evidenceFiles = relatedEvidenceFiles.get(item.id) ?? []
-              return (
-                <div key={item.id} className={`audit-plan-resource-option${linked ? ' is-linked' : ''}`}>
-                  <label>
-                    <input className="audit-plan-resource-checkbox" type="checkbox" checked={linked} disabled={!editable || !checklistItem} onChange={() => onToggle(group.key, item.id)} />
-                    <span className="audit-plan-resource-copy"><strong>{item.label}</strong>{item.detail && <small>{checklistItem ? checklistResultLabels[checklistItem.result] : item.detail}</small>}</span>
-                  </label>
-                  {linked && checklistItem && (
-                    <div className="audit-plan-checklist-context">
-                      <div className="audit-plan-checklist-context-copy">
-                        <span>Pregunta oficial · {checklistItem.result ? checklistResultLabels[checklistItem.result] : 'Sin evaluar'}</span>
-                        <p><strong>Criterio</strong>{checklistItem.criteria || 'No disponible en la respuesta actual.'}</p>
-                        <p><strong>Observaciones</strong>{checklistItem.observations || 'Sin observaciones registradas.'}</p>
-                        <p><strong>Origen</strong>{context?.origin ?? 'No disponible'} · <strong>Fuente</strong>{context?.source ?? 'No especificada'} · <strong>Dimensión</strong>{context?.dimension ?? 'No especificada'}</p>
-                        {(evidenceFiles.length > 0 || findings.length > 0) && <p><strong>Relaciones</strong>{evidenceFiles.length > 0 ? ` ${evidenceFiles.length} evidencia(s) PDF` : ''}{evidenceFiles.length > 0 && findings.length > 0 ? ' · ' : ''}{findings.length > 0 ? ` ${findings.length} hallazgo(s)` : ''}</p>}
-                        {evidenceFiles.length > 0 && <ul className="audit-plan-checklist-context-list">{evidenceFiles.map((file) => <li key={file.id}>{file.filename} · {file.storageState}</li>)}</ul>}
-                        {findings.length > 0 && <ul className="audit-plan-checklist-context-list">{findings.map((finding) => <li key={finding.id}>{finding.title} · {finding.status}</li>)}</ul>}
-                      </div>
-                      <button type="button" className="button secondary small-button" onClick={() => onOpenChecklistItem(item.id)}>Abrir en checklist</button>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-            {missingLinkedChecklistItems.map((itemId) => <div key={itemId} className="audit-plan-resource-option is-linked is-unavailable"><span className="audit-plan-resource-copy"><strong>Pregunta no disponible</strong><small>El ítem vinculado ya no está en el checklist oficial. ID: {itemId}</small></span><button type="button" className="text-button" onClick={() => onOpenChecklistItem(itemId)}>Ver mensaje</button></div>)}
-            {group.items.length === 0 && missingLinkedChecklistItems.length === 0 && <p>{group.empty}</p>}
-          </>
-        ) : group.key === 'findings' ? (
-          <div id="audit-plan-findings-selector" className={`audit-plan-finding-selector${findingPickerOpen ? ' is-focused' : ''}`}>
-            {group.items.map((item) => {
-              const linked = linkedIds.findings.includes(item.id)
-              const finding = audit.findings.find((candidate) => candidate.id === item.id)
-              const evidenceCount = finding ? (audit.evidences ?? []).filter((evidence) => evidence.findingId === finding.id).length + (audit.evidenceFiles ?? []).filter((file) => file.findingId === finding.id).length : 0
-              const actionCount = finding?.actions?.length ?? 0
-              return (
-                <div key={item.id} className={`audit-plan-finding-option${linked ? ' is-linked' : ''}`}>
-                  <label className="audit-plan-resource-option">
-                    <input className="audit-plan-resource-checkbox" type="checkbox" checked={linked} disabled={!editable} onChange={() => onToggle(group.key, item.id)} />
-                    <span className="audit-plan-resource-copy">
-                      <strong>{finding?.title ?? item.label}</strong>
-                      <small>{finding ? `${findingTypeLabels[finding.type]} · ${findingSeverityLabels[finding.severity]} · ${findingStatusLabels[finding.status]}` : item.detail}</small>
-                    </span>
-                  </label>
-                  {linked && finding && (
-                    <div className="audit-plan-finding-context">
-                      <p>{finding.description}</p>
-                      <div className="audit-plan-finding-meta">
-                        <span>{finding.process ? `${finding.process.code} · ${finding.process.name}` : 'Sin proceso'}</span>
-                        <span>{finding.procedure ? `${finding.procedure.code} · ${finding.procedure.name}` : 'Sin procedimiento'}</span>
-                        {finding.item && <span>Pregunta: {finding.item.description}</span>}
-                        <span>Responsable: {finding.responsible?.name ?? 'Sin asignar'}</span>
-                        <span>Fecha límite: {finding.dueDate ? formatExecutionDate(finding.dueDate) : 'Sin fecha límite'}</span>
-                        <span>{evidenceCount} evidencia(s) · {actionCount} acción(es) correctiva(s)</span>
-                      </div>
-                      <button type="button" className="button secondary small-button" onClick={() => onOpenFinding(finding.id)}>Abrir hallazgo oficial</button>
-                    </div>
-                  )}
-                </div>
-              )
-            })}
-            {group.items.length === 0 && <p>{group.empty}</p>}
-          </div>
-        ) : (group.key === 'evidences' || group.key === 'evidenceFiles') ? (
-          <div id={group.key === 'evidences' ? 'audit-plan-evidence-selector' : undefined} className="audit-plan-evidence-selector">
-            {group.items.map((item) => {
-              const linked = linkedIds[group.key].includes(item.id)
-              const evidence = group.key === 'evidences' ? evidenceById.get(item.id) : undefined
-              const evidenceFile = group.key === 'evidenceFiles' ? evidenceFileById.get(item.id) : undefined
-              return (
-                <div key={item.id} className={`audit-plan-resource-option${linked ? ' is-linked' : ''}`}>
-                  <label>
-                    <input className="audit-plan-resource-checkbox" type="checkbox" checked={linked} disabled={!editable} onChange={() => onToggle(group.key, item.id)} />
-                    <span className="audit-plan-resource-copy">
-                      <strong><span className={`audit-plan-evidence-icon ${group.key === 'evidences' ? 'is-url' : 'is-pdf'}`} aria-hidden="true">{group.key === 'evidences' ? '↗' : 'PDF'}</span>{item.label}</strong>
-                      {evidence?.description && <small>{evidence.description}</small>}
-                      {evidenceFile && <small>{evidenceFile.storageState} · {formatExecutionDate(evidenceFile.createdAt)}</small>}
-                      {evidence && <small>Registrada el {formatExecutionDate(evidence.createdAt)}</small>}
-                    </span>
-                  </label>
-                  {linked && (evidence || evidenceFile) && <button type="button" className="text-button audit-plan-resource-open" onClick={() => onOpenEvidence(group.key === 'evidences' ? 'url' : 'pdf', item.id)}>{group.key === 'evidences' ? 'Abrir evidencia oficial' : 'Consultar PDF oficial'}</button>}
-                </div>
-              )
-            })}
-            {group.items.length === 0 && <p>{group.empty}</p>}
-          </div>
-        ) : group.items.map((item) => <label key={item.id} className={`audit-plan-resource-option${linkedIds[group.key].includes(item.id) ? ' is-linked' : ''}`}><input className="audit-plan-resource-checkbox" type="checkbox" checked={linkedIds[group.key].includes(item.id)} disabled={!editable} onChange={() => onToggle(group.key, item.id)} /><span className="audit-plan-resource-copy"><strong>{item.label}</strong>{item.detail && <small>{item.detail}</small>}</span></label>)}</fieldset>)}
-      </div>
-    </div>
-  )
 }

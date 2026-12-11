@@ -2,6 +2,7 @@ const API_BASE_URL = (import.meta.env.VITE_API_URL ?? '/api').replace(/\/+$/, ''
 
 /** Límite del backend (10 MB) repetido aquí solo para no subir un archivo que va a ser rechazado. */
 const MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+const DOCUMENT_MIME_BY_EXTENSION: Record<string, string> = { '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png' }
 
 export class ApiError extends Error {
   status: number
@@ -41,16 +42,26 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
 
 /**
  * Sube un archivo como multipart/form-data sin tocar la cabecera Content-Type: el navegador pone
- * él solo el boundary. El blob se reetiqueta como application/pdf porque es el único MIME que el
- * backend acepta y el tipo que reporta el sistema de archivos no siempre lo es (arrastrar un PDF,
- * por ejemplo, puede llegar vacío o como application/octet-stream). `fields` permite adjuntar
- * campos de texto adicionales (p. ej. el anclaje de una evidencia de auditoría).
+ * él solo el boundary. `fields` permite adjuntar campos de texto adicionales (p. ej. el anclaje de
+ * una evidencia de auditoría). Las rutas de evidencia existentes siguen aceptando únicamente PDF.
  */
 export async function apiUpload<T>(path: string, file: File, fields: Record<string, string> = {}, onProgress?: (progress: number) => void): Promise<T> {
   if (!/\.pdf$/i.test(file.name)) throw new ApiError('La evidencia debe ser un archivo PDF (.pdf).', 415)
   if (file.size > MAX_UPLOAD_BYTES) throw new ApiError('El PDF supera el tamaño máximo de 10 MB.', 413)
+  return uploadMultipart<T>(path, file, 'application/pdf', fields, onProgress)
+}
+
+export async function apiUploadDocument<T>(path: string, file: File, onProgress?: (progress: number) => void): Promise<T> {
+  const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+  const mimeType = DOCUMENT_MIME_BY_EXTENSION[extension]
+  if (!mimeType) throw new ApiError('El documento debe ser un archivo PDF, JPG o PNG.', 415)
+  if (file.size > MAX_UPLOAD_BYTES) throw new ApiError('El archivo supera el tamaño máximo de 10 MB.', 413)
+  return uploadMultipart<T>(path, file, mimeType, {}, onProgress)
+}
+
+async function uploadMultipart<T>(path: string, file: File, mimeType: string, fields: Record<string, string>, onProgress?: (progress: number) => void): Promise<T> {
   const form = new FormData()
-  const blob = new Blob([await file.arrayBuffer()], { type: 'application/pdf' })
+  const blob = new Blob([await file.arrayBuffer()], { type: mimeType })
   form.append('file', blob, file.name)
   for (const [key, value] of Object.entries(fields)) {
     if (value) form.append(key, value)

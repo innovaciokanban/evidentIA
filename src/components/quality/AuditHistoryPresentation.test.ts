@@ -69,7 +69,7 @@ describe('audit history presentation', () => {
     expect(auditHistoryValue('ISHIKAWA', 'methodology', audit)).toBe('Ishikawa')
 
     const step = event('ROOT_CAUSE_FIVE_WHY_STEP_UPDATED', 'Five Whys step 3 updated')
-    expect(auditHistoryPresentation(step)).toEqual({ title: 'Paso Five Whys actualizado', detail: 'Paso 3' })
+    expect(auditHistoryPresentation(step)).toEqual({ title: 'Paso de 5 porqués actualizado', detail: 'Paso 3' })
   })
 
   it('translates corrective action cause link events', () => {

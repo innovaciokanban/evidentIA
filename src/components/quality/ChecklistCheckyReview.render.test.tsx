@@ -59,5 +59,14 @@ describe('ChecklistCheckyModal', () => {
     expect(markup).toContain('Incluir propuesta')
     expect(markup).toContain('Checklist oficial')
     expect(markup).toContain('Guardar seleccionadas')
+    expect(markup).toContain('has-results')
+  })
+
+  it('shows an informative Checky loading state without fake progress', () => {
+    const markup = renderToStaticMarkup(<ChecklistCheckyModal {...props} context={props.context!} proposals={[]} visibleProposalCards={[]} aiGenerating onClose={() => {}} />)
+
+    expect(markup).toContain('is-configuring')
+    expect(markup).toContain('Checky está preparando las preguntas')
+    expect(markup).not.toMatch(/\d+%/)
   })
 })

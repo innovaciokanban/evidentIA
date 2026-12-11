@@ -26,7 +26,9 @@ import {
   eventLabel,
   evidenceFileRelationLabel,
   findingSeverityLabels,
+  findingDescriptionRepeatsTitle,
   findingStatusLabels,
+  findingTitleFromDescription,
   findingTransitions,
   findingTypeLabels,
   formatBytes,
@@ -125,6 +127,14 @@ describe('quality.model', () => {
     expect(eventLabel({ eventType: 'FINDING_CREATED' } as never)).toContain('Hallazgo')
     expect(eventLabel({ eventType: 'IMMEDIATE_CORRECTION_CREATED' } as never)).toContain('Corrección inmediata')
     expect(eventLabel({ eventType: 'EFFICACY_EVALUATION_COMPLETED' } as never)).toContain('eficacia')
+  })
+
+  it('generates valid finding titles from descriptions without treating historical titles as drafts', () => {
+    expect(findingTitleFromDescription('  No se encontró   el registro firmado. ')).toBe('No se encontró el registro firmado.')
+    expect(findingTitleFromDescription('x')).toBe('Hallazgo: x')
+    expect(findingTitleFromDescription('a'.repeat(205))).toHaveLength(200)
+    expect(findingDescriptionRepeatsTitle('No se encontró el registro firmado.', 'No se encontró   el registro firmado.')).toBe(true)
+    expect(findingDescriptionRepeatsTitle('Registro histórico', 'No se encontró el registro firmado.')).toBe(false)
   })
 
   it('deduplicates Checky proposals against existing questions and each other', () => {

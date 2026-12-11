@@ -3,6 +3,7 @@ import request from './test-request.js'
 import { describe, expect, it, vi } from 'vitest'
 import type { PrismaClient, Role } from '@prisma/client'
 import { createApp } from './app.js'
+import type { EvidenceStorage } from './evidence-provider.js'
 
 const companyId = 'cmcompany00000000000000001'
 const otherCompanyId = 'cmcompany00000000000000002'
@@ -14,11 +15,13 @@ const superuser = { id: 'cmsuperuser000000000000001', email: 'super@auditor.test
 type State = {
   auditors: Array<Record<string, unknown>>
   competencies: Array<Record<string, unknown>>
+  documents: Array<Record<string, unknown>>
   sequence: number
   competencySequence: number
+  documentSequence: number
 }
 
-const newState = (): State => ({ auditors: [], competencies: [], sequence: 0, competencySequence: 0 })
+const newState = (): State => ({ auditors: [], competencies: [], documents: [], sequence: 0, competencySequence: 0, documentSequence: 0 })
 
 function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin | typeof superuser, state = newState()) {
   const users = [admin, reader, foreignAdmin, superuser]
@@ -28,7 +31,7 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin 
   const auditorRecord = (auditor: Record<string, unknown>) => ({
     ...auditor,
     createdBy: createdBy(auditor.createdById),
-    competencies: state.competencies.filter((competency) => competency.auditorId === auditor.id).map((competency) => ({ ...competency })),
+    competencies: state.competencies.filter((competency) => competency.auditorId === auditor.id).map((competency) => ({ ...competency, documents: state.documents.filter((document) => document.competencyId === competency.id).map((document) => ({ ...document })) })),
   })
   const db: Record<string, unknown> = {
     user: {
@@ -98,6 +101,24 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin 
         return { id: where.id }
       }),
     },
+    auditorCompetencyDocument: {
+      findMany: vi.fn(async ({ where }: { where: { competencyId: string } }) => state.documents.filter((document) => document.competencyId === where.competencyId).map((document) => ({ ...document }))),
+      findUnique: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const document = state.documents.find((item) => item.id === where.id)
+        return document ? { ...document } : null
+      }),
+      create: vi.fn(async ({ data }: { data: Record<string, unknown> }) => {
+        state.documentSequence += 1
+        const document = { id: `cmdocument0000000000000${state.documentSequence}`, createdAt: new Date(), ...data }
+        state.documents.push(document)
+        return { ...document }
+      }),
+      delete: vi.fn(async ({ where }: { where: { id: string } }) => {
+        const index = state.documents.findIndex((document) => document.id === where.id)
+        if (index >= 0) state.documents.splice(index, 1)
+        return { id: where.id }
+      }),
+    },
   }
   return { db: db as unknown as PrismaClient, state }
 }
@@ -106,6 +127,32 @@ async function loggedIn(db: PrismaClient, email: string) {
   const agent = request.agent(createApp(db))
   await agent.post('/api/auth/login').send({ email, password: 'Password123!' })
   return agent
+}
+
+async function loggedInWithStorage(db: PrismaClient, email: string, storage: EvidenceStorage) {
+  const agent = request.agent(createApp(db, undefined, storage))
+  await agent.post('/api/auth/login').send({ email, password: 'Password123!' })
+  return agent
+}
+
+function mockStorage() {
+  const objects = new Map<string, Buffer>()
+  const storage: EvidenceStorage = {
+    kind: 'R2',
+    ensureAuditFolder: vi.fn(async () => null),
+    upload: vi.fn(async (input) => {
+      const storedName = input.objectKey ?? `test-object-${objects.size}${input.extension ?? '.pdf'}`
+      objects.set(storedName, input.data)
+      return { storedName, driveFileId: null, driveUrl: null }
+    }),
+    read: vi.fn(async (reference) => {
+      const data = reference.storedName ? objects.get(reference.storedName) : undefined
+      if (!data) throw new Error('missing object')
+      return data
+    }),
+    remove: vi.fn(async (reference) => { if (reference.storedName) objects.delete(reference.storedName) }),
+  }
+  return { storage, objects }
 }
 
 const auditorPayload = {
@@ -185,5 +232,60 @@ describe('auditor bank service', () => {
     expect((await superAgent.get(`/api/auditors?companyId=${companyId}`)).status).toBe(200)
     expect((await superAgent.post('/api/auditors').send({ ...auditorPayload, companyId: otherCompanyId, email: 'super-created@example.com' })).status).toBe(201)
     expect((await superAgent.post('/api/auditors').send({ ...auditorPayload, email: 'missing-company@example.com' })).status).toBe(400)
+  })
+
+  it('stores, reads, isolates and removes competency support documents', async () => {
+    const state = newState()
+    const { db } = makeDb(admin, state)
+    const { storage, objects } = mockStorage()
+    const agent = await loggedInWithStorage(db, admin.email, storage)
+    const created = await agent.post('/api/auditors').send(auditorPayload)
+    const auditorId = created.body.auditor.id as string
+    const competency = await agent.post(`/api/auditors/${auditorId}/competencies`).send({ name: 'ISO 9001', level: 5 })
+    const competencyId = competency.body.competency.id as string
+    const uploaded = await agent.post(`/api/auditors/${auditorId}/competencies/${competencyId}/documents`).attach('file', Buffer.from('%PDF-1.7 support'), { filename: 'certificado.pdf', contentType: 'application/pdf' })
+    expect(uploaded.status).toBe(201)
+    expect(uploaded.body.document).toMatchObject({ filename: 'certificado.pdf', mimeType: 'application/pdf', size: 16 })
+    expect(objects.size).toBe(1)
+    expect((await agent.get(`/api/auditors/${auditorId}`)).body.auditor.competencies[0].documents).toHaveLength(1)
+    const documentId = uploaded.body.document.id as string
+    const downloaded = await agent.get(`/api/auditors/${auditorId}/competencies/${competencyId}/documents/${documentId}`)
+    expect(downloaded.status).toBe(200)
+    expect(downloaded.headers['content-type']).toContain('application/pdf')
+    expect(downloaded.body.toString()).toBe('%PDF-1.7 support')
+
+    const readerAgent = await loggedInWithStorage(makeDb(reader, state).db, reader.email, storage)
+    expect((await readerAgent.delete(`/api/auditors/${auditorId}/competencies/${competencyId}/documents/${documentId}`)).status).toBe(403)
+    const foreign = await loggedInWithStorage(makeDb(foreignAdmin, state).db, foreignAdmin.email, storage)
+    expect((await foreign.get(`/api/auditors/${auditorId}/competencies/${competencyId}/documents/${documentId}`)).status).toBe(404)
+    expect((await agent.delete(`/api/auditors/${auditorId}/competencies/${competencyId}/documents/${documentId}`)).status).toBe(204)
+    expect(objects.size).toBe(0)
+  })
+
+  it('rejects unsupported support documents before writing storage', async () => {
+    const { db } = makeDb(admin)
+    const { storage } = mockStorage()
+    const agent = await loggedInWithStorage(db, admin.email, storage)
+    const created = await agent.post('/api/auditors').send(auditorPayload)
+    const auditorId = created.body.auditor.id as string
+    const competency = await agent.post(`/api/auditors/${auditorId}/competencies`).send({ name: 'ISO 9001', level: 5 })
+    const response = await agent.post(`/api/auditors/${auditorId}/competencies/${competency.body.competency.id}/documents`).attach('file', Buffer.from('not an image'), { filename: 'nota.png', contentType: 'image/png' })
+    expect(response.status).toBe(415)
+    expect(storage.upload).not.toHaveBeenCalled()
+  })
+
+  it('removes the stored object when the document row cannot be registered', async () => {
+    const { db } = makeDb(admin)
+    const { storage, objects } = mockStorage()
+    const documentDelegate = (db as unknown as { auditorCompetencyDocument: { create: ReturnType<typeof vi.fn> } }).auditorCompetencyDocument
+    documentDelegate.create.mockRejectedValueOnce(new Error('database unavailable'))
+    const agent = await loggedInWithStorage(db, admin.email, storage)
+    const created = await agent.post('/api/auditors').send(auditorPayload)
+    const auditorId = created.body.auditor.id as string
+    const competency = await agent.post(`/api/auditors/${auditorId}/competencies`).send({ name: 'ISO 9001', level: 5 })
+    const response = await agent.post(`/api/auditors/${auditorId}/competencies/${competency.body.competency.id}/documents`).attach('file', Buffer.from('%PDF-1.7 support'), { filename: 'certificado.pdf', contentType: 'application/pdf' })
+    expect(response.status).toBe(500)
+    expect(objects.size).toBe(0)
+    expect(storage.remove).toHaveBeenCalled()
   })
 })

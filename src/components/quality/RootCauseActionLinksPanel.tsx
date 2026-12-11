@@ -141,7 +141,7 @@ export function RootCauseActionLinksPanel({ auditId, finding, actions, canWrite,
             {causes.length === 0 ? <p className="root-cause-empty">No hay causas confirmadas disponibles para asociar todavía.</p> : <div className="root-cause-confirmed-cause-list">{causes.map((cause) => {
               const related = linksForCause(cause.id)
               return <article className="root-cause-confirmed-cause" key={cause.id}>
-                <div><span className="root-cause-cause-status confirmed">Confirmada</span><strong>{cause.description}</strong><small>{cause.analysis.methodology === 'ISHIKAWA' && cause.ishikawaCategory ? `${cause.ishikawaCategory} · ` : ''}{cause.analysis.methodology === 'FIVE_WHYS' ? 'Five Whys' : cause.analysis.methodology === 'ISHIKAWA' ? 'Ishikawa' : 'Manual'}</small></div>
+                <div><span className="root-cause-cause-status confirmed">Confirmada</span><strong>{cause.description}</strong><small>{cause.analysis.methodology === 'ISHIKAWA' && cause.ishikawaCategory ? `${cause.ishikawaCategory} · ` : ''}{cause.analysis.methodology === 'FIVE_WHYS' ? '5 porqués' : cause.analysis.methodology === 'ISHIKAWA' ? 'Ishikawa' : 'Manual'}</small></div>
                 <div className="root-cause-related-actions">{related.length === 0 ? <span className="root-cause-unlinked-label">Sin acción vinculada</span> : related.map((link) => <button type="button" className="text-button" key={link.id} onClick={() => onGoToAction?.(link.actionId)} disabled={!onGoToAction}>↗ {link.action.title}</button>)}</div>
               </article>
             })}</div>}

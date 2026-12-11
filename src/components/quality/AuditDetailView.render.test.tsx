@@ -268,6 +268,9 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('Ver criterio')
     expect(markup).toContain('Ver expediente')
     expect(markup).toContain('1 acción(es) · 1 abierta(s)')
+    expect(markup).toContain('Iniciar seguimiento')
+    expect(markup).toContain('Más')
+    expect(markup).not.toContain('>Resolver<')
   })
 
   it('renders the audit history section', () => {

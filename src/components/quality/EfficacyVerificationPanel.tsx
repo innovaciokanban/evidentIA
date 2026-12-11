@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type SetStateAction } from 'react'
+import { useEffect, useState, type FormEvent, type SetStateAction } from 'react'
 import { api, ApiError } from '../../api'
 import type { AuditEfficacyEvaluation, AuditEfficacyMethodology, AuditEfficacyOutcome, AuditFinding } from '../../types'
 import { correctiveActionRequestMessage } from './corrective-action-errors'
@@ -59,7 +59,7 @@ const completionRequestError = (error: unknown) => {
   return messages.find(([source]) => message.includes(source))?.[1] ?? message
 }
 
-export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice, onRequestTreatment }: {
+export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice, onRequestTreatment, onDirtyChange, onStageSaved }: {
   auditId: string
   finding: AuditFinding
   users: QualityUser[]
@@ -68,6 +68,8 @@ export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, o
   onError: (message: string) => void
   onNotice: (message: string) => void
   onRequestTreatment?: (evaluationId: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  onStageSaved?: (completed: boolean) => void
 }) {
   const evaluations = finding.efficacyEvaluations ?? []
   const completedActions = (finding.actions ?? []).filter((action) => action.status === 'COMPLETED')
@@ -79,6 +81,10 @@ export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, o
   const [treatmentFor, setTreatmentForState] = useState<string | null>(null)
   const [treatmentDraft, setTreatmentDraft] = useState({ title: '', description: '', responsibleId: '', dueDate: '' })
   const [busy, setBusy] = useState(false)
+
+  useEffect(() => {
+    onDirtyChange?.(plannerOpen || treatmentFor !== null || Object.keys(completionDrafts).length > 0)
+  }, [plannerOpen, treatmentFor, completionDrafts, onDirtyChange])
 
   const setTreatmentFor = (evaluationId: string | null) => {
     if (evaluationId && onRequestTreatment) {
@@ -121,7 +127,16 @@ export function EfficacyVerificationPanel({ auditId, finding, users, canWrite, o
     setBusy(true)
     try {
       await api(`/audits/${auditId}/efficacy-evaluations/${evaluation.id}/status`, { method: 'POST', body: JSON.stringify(status === 'COMPLETED' ? { status, outcome: draft.outcome, conclusion: draft.conclusion.trim(), recurrenceDetected: draft.recurrenceDetected, recurrenceDescription: draft.recurrenceDescription.trim() || null } : status === 'CANCELLED' ? { status, justification } : { status }) })
+      setCompletionDraftsState((current) => {
+        const next = { ...current }
+        delete next[evaluation.id]
+        return next
+      })
       await onChanged()
+      const stageComplete = evaluations.every((item) => item.id === evaluation.id
+        ? status === 'COMPLETED' || status === 'CANCELLED'
+        : item.status === 'COMPLETED' || item.status === 'CANCELLED')
+      onStageSaved?.(stageComplete)
       onNotice(status === 'COMPLETED' ? 'Evaluación de eficacia finalizada.' : status === 'IN_PROGRESS' ? 'Evaluación de eficacia iniciada.' : 'Evaluación de eficacia cancelada.')
     } catch (error) {
       const message = status === 'COMPLETED' ? completionRequestError(error) : requestError(error, 'No se pudo actualizar la evaluación de eficacia.')

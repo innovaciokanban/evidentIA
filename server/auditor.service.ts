@@ -1,5 +1,9 @@
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express'
 import type { PrismaClient } from '@prisma/client'
+import { validateDocumentUpload } from './evidence-storage.js'
+import { type EvidenceStorage } from './evidence-provider.js'
+import { findMultipartFile, parseMultipartFormData, readRequestBuffer, sanitizeUploadFilename, MAX_UPLOAD_REQUEST_BYTES, MultipartError } from './multipart.js'
+import { nextEvidenceObjectKey, type EvidenceObjectKeyContext } from './evidence-keys.js'
 import {
   auditorCompetencyCreateSchema,
   auditorCompetencyUpdateSchema,
@@ -17,8 +21,20 @@ type AuditorCompetencyRecord = {
   nameKey: string
   level: number
   evidence: string | null
+  documents?: AuditorCompetencyDocumentRecord[]
   createdAt: Date
   updatedAt: Date
+}
+type AuditorCompetencyDocumentRecord = {
+  id: string
+  competencyId: string
+  filename: string
+  storedName: string
+  storageProvider: 'LOCAL' | 'R2'
+  mimeType: string
+  size: number
+  uploadedById: string
+  createdAt: Date
 }
 type AuditorRecord = {
   id: string
@@ -54,6 +70,13 @@ type AuditorCompetencyDelegate = {
   delete: (args: Record<string, unknown>) => Promise<unknown>
 }
 
+type AuditorCompetencyDocumentDelegate = {
+  findMany: (args?: Record<string, unknown>) => Promise<AuditorCompetencyDocumentRecord[]>
+  findUnique: (args: Record<string, unknown>) => Promise<AuditorCompetencyDocumentRecord | null>
+  create: (args: Record<string, unknown>) => Promise<AuditorCompetencyDocumentRecord>
+  delete: (args: Record<string, unknown>) => Promise<unknown>
+}
+
 type AuditorCompanyDelegate = {
   findUnique: (args: Record<string, unknown>) => Promise<{ id: string } | null>
 }
@@ -61,6 +84,7 @@ type AuditorCompanyDelegate = {
 type AuditorDb = {
   auditor: AuditorDelegate
   auditorCompetency: AuditorCompetencyDelegate
+  auditorCompetencyDocument?: AuditorCompetencyDocumentDelegate
   company: AuditorCompanyDelegate
   $transaction?: <T>(operation: (client: AuditorDb) => Promise<T>) => Promise<T>
 }
@@ -70,11 +94,13 @@ type AuditorServiceArgs = {
   db: PrismaClient
   authMiddleware: RequestHandler
   adminMiddleware: RequestHandler
+  evidenceStorage: EvidenceStorage
+  localEvidenceStorage: EvidenceStorage
 }
 
 const auditorInclude = {
   createdBy: { select: { id: true, name: true, email: true, isActive: true } },
-  competencies: { orderBy: [{ name: 'asc' }] },
+  competencies: { orderBy: [{ name: 'asc' }], include: { documents: { orderBy: [{ createdAt: 'asc' }] } } },
 }
 
 class AuditorError extends Error {
@@ -126,12 +152,44 @@ const findAuditor = async (db: AuditorDb, request: Request, auditorId: string): 
   return auditor
 }
 
+const findCompetency = async (db: AuditorDb, request: Request, auditorId: string, competencyId: string) => {
+  const auditor = await findAuditor(db, request, auditorId)
+  const parsedId = idReference.safeParse(competencyId)
+  if (!parsedId.success) throw new AuditorError(400, 'Invalid auditor competency id')
+  const competency = await db.auditorCompetency.findUnique({ where: { id: parsedId.data } })
+  if (!competency || competency.auditorId !== auditor.id) throw new AuditorError(404, 'Auditor competency not found')
+  return { auditor, competency }
+}
+
+const documentContextFor = (auditor: AuditorRecord): EvidenceObjectKeyContext => ({ companyId: auditor.companyId, module: 'auditors', resourceId: auditor.id })
+
+const transactionFor = async <T>(db: AuditorDb, operation: (client: AuditorDb) => Promise<T>): Promise<T> => db.$transaction ? db.$transaction(operation) : operation(db)
+
+const removeCompetencyDocumentObject = async (document: AuditorCompetencyDocumentRecord, auditor: AuditorRecord, evidenceStorage: EvidenceStorage, localEvidenceStorage: EvidenceStorage): Promise<void> => {
+  const provider = document.storageProvider === 'LOCAL' ? localEvidenceStorage : evidenceStorage
+  try {
+    await provider.remove({ storedName: document.storedName, objectKeyContext: document.storageProvider === 'R2' ? documentContextFor(auditor) : undefined })
+  } catch (error) {
+    console.error('[auditor] no se pudo retirar el documento de soporte', { documentId: document.id, auditorId: auditor.id, error })
+  }
+}
+
+const viewDocument = (document: AuditorCompetencyDocumentRecord) => ({
+  id: document.id,
+  competencyId: document.competencyId,
+  filename: document.filename,
+  mimeType: document.mimeType,
+  size: document.size,
+  createdAt: document.createdAt,
+})
+
 const viewCompetency = (competency: AuditorCompetencyRecord) => ({
   id: competency.id,
   auditorId: competency.auditorId,
   name: competency.name,
   level: competency.level,
   evidence: competency.evidence,
+  documents: (competency.documents ?? []).map(viewDocument),
   createdAt: competency.createdAt,
   updatedAt: competency.updatedAt,
 })
@@ -165,7 +223,7 @@ const route = (handler: (request: Request, response: Response) => Promise<void>)
   })
 }
 
-export const registerAuditorRoutes = ({ app, db: rawDb, authMiddleware, adminMiddleware }: AuditorServiceArgs): void => {
+export const registerAuditorRoutes = ({ app, db: rawDb, authMiddleware, adminMiddleware, evidenceStorage, localEvidenceStorage }: AuditorServiceArgs): void => {
   const db = asDb(rawDb)
 
   app.get('/api/auditors', authMiddleware, route(async (request, response) => {
@@ -190,7 +248,7 @@ export const registerAuditorRoutes = ({ app, db: rawDb, authMiddleware, adminMid
 
   app.get('/api/auditors/:auditorId/competencies', authMiddleware, route(async (request, response) => {
     const auditor = await findAuditor(db, request, String(request.params.auditorId))
-    const competencies = await db.auditorCompetency.findMany({ where: { auditorId: auditor.id }, orderBy: [{ name: 'asc' }] })
+    const competencies = await db.auditorCompetency.findMany({ where: { auditorId: auditor.id }, orderBy: [{ name: 'asc' }], include: { documents: { orderBy: [{ createdAt: 'asc' }] } } })
     response.json({ competencies: competencies.map(viewCompetency) })
   }))
 
@@ -244,7 +302,96 @@ export const registerAuditorRoutes = ({ app, db: rawDb, authMiddleware, adminMid
     if (!competencyId.success) throw new AuditorError(400, 'Invalid auditor competency id')
     const existing = await db.auditorCompetency.findUnique({ where: { id: competencyId.data } })
     if (!existing || existing.auditorId !== auditor.id) throw new AuditorError(404, 'Auditor competency not found')
+    const documents = db.auditorCompetencyDocument ? await db.auditorCompetencyDocument.findMany({ where: { competencyId: existing.id } }) : []
     await db.auditorCompetency.delete({ where: { id: existing.id } })
+    await Promise.all(documents.map((document) => removeCompetencyDocumentObject(document, auditor, evidenceStorage, localEvidenceStorage)))
+    response.status(204).send()
+  }))
+
+  app.post('/api/auditors/:auditorId/competencies/:competencyId/documents', authMiddleware, adminMiddleware, route(async (request, response) => {
+    const { auditor, competency } = await findCompetency(db, request, String(request.params.auditorId), String(request.params.competencyId))
+    const contentTypeHeader = String(request.headers['content-type'] ?? '')
+    if (!/^multipart\/form-data\b/i.test(contentTypeHeader.trim())) throw new MultipartError(415, 'El documento debe subirse como multipart/form-data con el campo "file"')
+    const raw = await readRequestBuffer(request, MAX_UPLOAD_REQUEST_BYTES)
+    const parts = parseMultipartFormData(raw, contentTypeHeader)
+    const file = findMultipartFile(parts, 'file')
+    if (!file) throw new MultipartError(400, 'Falta el documento de soporte en el campo "file"')
+    const upload = validateDocumentUpload({ filename: sanitizeUploadFilename(file.filename ?? ''), contentType: file.contentType, data: file.data })
+    const objectKeyContext = evidenceStorage.kind === 'R2' ? documentContextFor(auditor) : undefined
+    const stored = await evidenceStorage.upload({
+      filename: upload.filename,
+      mimeType: upload.mimeType,
+      extension: upload.extension,
+      data: file.data,
+      objectKey: objectKeyContext ? nextEvidenceObjectKey(objectKeyContext, upload.extension) : undefined,
+    })
+    if (!stored.storedName) throw new Error('El almacenamiento no devolvió una referencia de documento')
+    try {
+      const document = await transactionFor(db, async (tx) => {
+        const linked = await tx.auditorCompetency.findUnique({ where: { id: competency.id } })
+        if (!linked || linked.auditorId !== auditor.id) return null
+        if (!tx.auditorCompetencyDocument) throw new Error('El almacenamiento de documentos de competencias no está disponible')
+        return tx.auditorCompetencyDocument.create({ data: {
+          competencyId: competency.id,
+          filename: upload.filename,
+          storedName: stored.storedName,
+          storageProvider: evidenceStorage.kind,
+          mimeType: upload.mimeType,
+          size: upload.size,
+          uploadedById: request.user!.id,
+        } })
+      })
+      if (!document) {
+        await evidenceStorage.remove({ storedName: stored.storedName, objectKeyContext })
+        response.status(404).json({ error: 'Auditor competency not found' })
+        return
+      }
+      response.status(201).json({ document: viewDocument(document) })
+    } catch (error) {
+      try {
+        await evidenceStorage.remove({ storedName: stored.storedName, objectKeyContext })
+      } catch (cleanupError) {
+        console.error('[auditor] no se pudo retirar el recurso tras fallar el registro', { auditorId: auditor.id, competencyId: competency.id, stored, cleanupError })
+      }
+      throw error
+    }
+  }))
+
+  app.get('/api/auditors/:auditorId/competencies/:competencyId/documents', authMiddleware, route(async (request, response) => {
+    const { competency } = await findCompetency(db, request, String(request.params.auditorId), String(request.params.competencyId))
+    if (!db.auditorCompetencyDocument) {
+      response.json({ documents: [] })
+      return
+    }
+    const documents = await db.auditorCompetencyDocument.findMany({ where: { competencyId: competency.id }, orderBy: [{ createdAt: 'asc' }] })
+    response.json({ documents: documents.map(viewDocument) })
+  }))
+
+  app.get('/api/auditors/:auditorId/competencies/:competencyId/documents/:documentId', authMiddleware, route(async (request, response) => {
+    const { auditor, competency } = await findCompetency(db, request, String(request.params.auditorId), String(request.params.competencyId))
+    const documentId = idReference.safeParse(String(request.params.documentId))
+    if (!documentId.success) throw new AuditorError(400, 'Invalid auditor competency document id')
+    if (!db.auditorCompetencyDocument) throw new AuditorError(404, 'Auditor competency document not found')
+    const document = await db.auditorCompetencyDocument.findUnique({ where: { id: documentId.data } })
+    if (!document || document.competencyId !== competency.id) throw new AuditorError(404, 'Auditor competency document not found')
+    const provider = document.storageProvider === 'LOCAL' ? localEvidenceStorage : evidenceStorage
+    const data = await provider.read({ storedName: document.storedName, objectKeyContext: document.storageProvider === 'R2' ? documentContextFor(auditor) : undefined })
+    response.setHeader('Content-Type', document.mimeType)
+    response.setHeader('Content-Length', String(data.length))
+    response.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodeURIComponent(document.filename)}`)
+    response.setHeader('Cache-Control', 'private, no-store')
+    response.send(data)
+  }))
+
+  app.delete('/api/auditors/:auditorId/competencies/:competencyId/documents/:documentId', authMiddleware, adminMiddleware, route(async (request, response) => {
+    const { auditor, competency } = await findCompetency(db, request, String(request.params.auditorId), String(request.params.competencyId))
+    const documentId = idReference.safeParse(String(request.params.documentId))
+    if (!documentId.success) throw new AuditorError(400, 'Invalid auditor competency document id')
+    if (!db.auditorCompetencyDocument) throw new AuditorError(404, 'Auditor competency document not found')
+    const document = await db.auditorCompetencyDocument.findUnique({ where: { id: documentId.data } })
+    if (!document || document.competencyId !== competency.id) throw new AuditorError(404, 'Auditor competency document not found')
+    await db.auditorCompetencyDocument.delete({ where: { id: document.id } })
+    await removeCompetencyDocumentObject(document, auditor, evidenceStorage, localEvidenceStorage)
     response.status(204).send()
   }))
 

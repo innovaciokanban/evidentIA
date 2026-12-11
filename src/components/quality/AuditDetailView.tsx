@@ -62,7 +62,9 @@ import {
   evidenceStorageStateMessages,
   formatAuditPlannedPeriod,
   findingSeverityLabels,
+  findingDescriptionRepeatsTitle,
   findingStatusLabels,
+  findingTitleFromDescription,
   findingTransitions,
   findingTypeLabels,
   formatBytes,
@@ -231,7 +233,7 @@ function visibleSection(section: AuditWorkspaceSection): AuditWorkspaceSection {
  * servidor (transiciones, gates de cierre, bloqueos terminales); el cliente solo anticipa los
  * bloqueos para mostrar qué falta, sin sustituir la validación del backend.
  */
-export function AuditDetailView({ audit: initial, users, processes, canWrite, currentUserId, onChanged, onBack, onEdit, onError, onNotice, initialSection = 'resumen', companyName }: {
+export function AuditDetailView({ audit: initial, users, processes, canWrite, currentUserId, onChanged, onBack, onEdit, onError, onNotice, onOpenTicket, initialSection = 'resumen', companyName }: {
   audit: Audit
   users: QualityUser[]
   processes: Process[]
@@ -242,6 +244,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   onEdit: () => void
   onError: (message: string) => void
   onNotice: (message: string) => void
+  onOpenTicket?: (ticketId: string) => void
   initialSection?: AuditWorkspaceSection
   companyName?: string
 }) {
@@ -1293,8 +1296,9 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     setBusy(true)
     const activityContext = findingActivityContext
     let createdFinding: AuditFinding | null = null
+    const description = findingDraft.description.trim()
     const payload = {
-      title: findingDraft.title,
+      title: findingFor.finding?.title ?? findingTitleFromDescription(description),
       description: findingDraft.description,
       type: findingDraft.type,
       severity: findingDraft.severity,
@@ -1972,7 +1976,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                       {!readonly && (
                         <div className="quality-finding-header-actions">
                           <div className="quality-finding-transitions">
-                            {findingTransitions[finding.status].map((transition) => (
+                            {findingTransitions[finding.status].filter((transition) => transition.to !== 'RESOLVED').map((transition) => (
                               <button key={transition.to} type="button" className={`button small-button ${transition.to === 'RESOLVED' || transition.to === 'VERIFIED' ? 'primary' : 'secondary'}`} disabled={busy} onClick={() => void changeFindingStatus(finding, transition.to)}>{transition.label}</button>
                             ))}
                           </div>
@@ -1989,7 +1993,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                     </header>
 
                     <div className="quality-finding-body">
-                      <p className="quality-finding-description">{finding.description}</p>
+                      {!findingDescriptionRepeatsTitle(finding.title, finding.description) && <p className="quality-finding-description">{finding.description}</p>}
                       {finding.resolution && <p className="quality-finding-note"><strong>Resolución</strong>{finding.resolution}</p>}
                       {finding.efficacyVerification && <p className="quality-finding-note"><strong>Verificación de eficacia</strong>{finding.efficacyVerification}</p>}
                       {finding.type === 'NONCONFORMITY' && finding.status === 'RESOLVED' && (!finding.efficacyVerification || finding.efficacyVerification.trim().length < 3) && !readonly && (
@@ -2041,10 +2045,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
           {findingFor && (
             <section className="panel quality-inline-panel">
               <p className="detail-label">{findingFor.finding ? 'EDITAR HALLAZGO' : 'NUEVO HALLAZGO'}</p>
-              <form onSubmit={saveFinding} className="procedure-form">
-                <label className="procedure-field-wide">Título
-                  <input value={findingDraft.title} onChange={(event) => setFindingDraft((current) => ({ ...current, title: event.target.value }))} minLength={3} maxLength={200} required />
-                </label>
+              <p className="quality-finding-form-note">{findingFor.finding ? 'El título histórico se conserva. Actualiza la descripción y la evidencia objetiva sin perder la trazabilidad.' : 'El título se generará automáticamente a partir de la descripción y la evidencia objetiva.'}</p>
+              <form onSubmit={saveFinding} className="procedure-form quality-finding-form">
                   {findingDraft.itemId && (
                     <div className="procedure-field-wide quality-finding-criterion">
                       <strong>Criterio incumplido</strong>
@@ -2546,7 +2548,8 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
           onClose={() => setDossierFindingId(null)}
           onChanged={reload}
           onError={onError}
-          onNotice={onNotice}
+           onNotice={onNotice}
+           onOpenTicket={onOpenTicket}
           onGoToAction={(actionId) => {
             setDossierFindingId(null)
             setHighlightActionId(actionId)

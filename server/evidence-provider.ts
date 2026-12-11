@@ -14,6 +14,7 @@ export type EvidenceStorageUpload = {
   filename: string
   mimeType: string
   data: Buffer
+  extension?: '.pdf' | '.jpg' | '.jpeg' | '.png'
   objectKey?: string
   idempotencyKey?: string
 }
@@ -40,7 +41,8 @@ class LocalEvidenceStorage implements EvidenceStorage {
   }
 
   async upload(input: EvidenceStorageUpload): Promise<{ storedName: string; driveFileId: null; driveUrl: null }> {
-    const storedName = nextStoredName()
+    const extension = input.extension ?? (input.filename.slice(input.filename.lastIndexOf('.')).toLowerCase() as '.pdf' | '.jpg' | '.jpeg' | '.png')
+    const storedName = nextStoredName(extension)
     await writeEvidenceFile(storedName, input.data)
     return { storedName, driveFileId: null, driveUrl: null }
   }

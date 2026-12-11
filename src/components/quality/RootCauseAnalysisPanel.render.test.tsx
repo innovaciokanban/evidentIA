@@ -60,7 +60,7 @@ describe('RootCauseAnalysisPanel', () => {
   })
 
   it('validates flexible Five Whys sequences and Ishikawa categories before confirmation', () => {
-    expect(rootCauseMethodLabels.FIVE_WHYS).toBe('Five Whys')
+    expect(rootCauseMethodLabels.FIVE_WHYS).toBe('5 porqués')
     expect(rootCauseMethodDescriptions.ISHIKAWA).toContain('categorías')
     expect(ishikawaCategorySuggestions).toContain('Entorno')
     const fiveWhy = analysis({ methodology: 'FIVE_WHYS', fiveWhySteps: [{ sequence: 1, question: '¿Por qué?', answer: 'Porque...' }, { sequence: 3, question: '¿Por qué otra vez?', answer: 'Porque...' }] } as never)

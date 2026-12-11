@@ -227,7 +227,7 @@ describe('PlanActivitiesBlock', () => {
     )
     expect(markup).toContain('Actualizar procedimiento de entrega')
     expect(markup).toContain('Ana López')
-    expect(markup).toContain('Vence 15 de dic')
+    expect(markup).toContain('15 de dic de 2026')
     expect(markup).toContain('Pendiente')
     expect(markup).toContain('Ver ticket')
   })

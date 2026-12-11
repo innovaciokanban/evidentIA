@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api, apiUpload } from '../../api'
 import type { AuditActionAcceptanceCriterion, AuditCorrectiveAction, AuditFinding } from '../../types'
 import { askConfirm } from '../ui/useConfirm'
@@ -58,7 +58,7 @@ const actionDraftFrom = (action: AuditCorrectiveAction): ActionDraft => ({
   dueDate: action.dueDate?.slice(0, 10) ?? '',
 })
 
-export function CorrectiveActionManagementPanel({ auditId, finding, actions, users, canWrite, onChanged, onError, onNotice, openNewActionForEfficacyId, onNewActionRequestHandled }: {
+export function CorrectiveActionManagementPanel({ auditId, finding, actions, users, canWrite, onChanged, onError, onNotice, onOpenTicket, openNewActionForEfficacyId, onNewActionRequestHandled, onDirtyChange, onStageSaved }: {
   auditId: string
   finding: AuditFinding
   actions: AuditCorrectiveAction[]
@@ -67,8 +67,11 @@ export function CorrectiveActionManagementPanel({ auditId, finding, actions, use
   onChanged: () => Promise<void> | void
   onError: (message: string) => void
   onNotice: (message: string) => void
+  onOpenTicket?: (ticketId: string) => void
   openNewActionForEfficacyId?: string | null
   onNewActionRequestHandled?: () => void
+  onDirtyChange?: (dirty: boolean) => void
+  onStageSaved?: (completed: boolean) => void
 }) {
   const [actionEditorState, setActionEditorState] = useState<'new' | string | null>(null)
   const [actionDraft, setActionDraft] = useState<ActionDraft>(emptyActionDraft)
@@ -88,6 +91,10 @@ export function CorrectiveActionManagementPanel({ auditId, finding, actions, use
     setActionEditorState(value)
   }
   const efficacyEvaluationIdForNewAction = newActionEfficacyEvaluationId ?? openNewActionForEfficacyId
+
+  useEffect(() => {
+    onDirtyChange?.(actionEditor !== null || criterionEditor !== null || progressFor !== null || completionFor !== null || evidenceFor !== null)
+  }, [actionEditor, criterionEditor, progressFor, completionFor, evidenceFor, onDirtyChange])
 
   const saveAction = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -156,9 +163,26 @@ export function CorrectiveActionManagementPanel({ auditId, finding, actions, use
       setCompletionFor(null)
       setCompletionObservations('')
       await onChanged()
+      onStageSaved?.(actions.every((item) => item.id === action.id || item.status === 'COMPLETED' || item.status === 'CANCELLED'))
       onNotice('Acción correctiva completada.')
     } catch (error) {
       onError(correctiveActionRequestMessage(error, 'No se pudo completar la acción correctiva.'))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const generateHistoricalTicket = async (action: AuditCorrectiveAction) => {
+    if (busy || readonly || action.workflowVersion !== 0 || action.ticket) return
+    const confirmed = await askConfirm({ title: 'Generar ticket', message: `Se creará un ticket para «${action.title}» usando su estado actual (${actionStatusLabels[action.status]}).`, confirmLabel: 'Generar ticket' })
+    if (!confirmed) return
+    setBusy(true)
+    try {
+      await api(`/audits/${auditId}/actions/${action.id}/ticket`, { method: 'POST' })
+      await onChanged()
+      onNotice('Ticket generado para la acción correctiva.')
+    } catch (error) {
+      onError(correctiveActionRequestMessage(error, 'No se pudo generar el ticket de la acción correctiva.'))
     } finally {
       setBusy(false)
     }
@@ -215,10 +239,12 @@ export function CorrectiveActionManagementPanel({ auditId, finding, actions, use
             const pendingCriteria = pendingImplementationCriteria(action)
             const terminal = action.status === 'COMPLETED' || action.status === 'CANCELLED'
             return <article className={`corrective-action-management-card ${deadline.toLowerCase()}`} key={action.id}>
-              <header className="corrective-action-management-header">
+               <header className="corrective-action-management-header">
                 <div><span className="root-cause-action-kicker">{action.workflowVersion === 1 ? 'Flujo integral' : 'Registro histórico'}</span><h4>{action.title}</h4><p>{action.responsible?.name ?? 'Sin responsable'} · {actionPriorityLabels[action.priority]}</p></div>
                 <div className="corrective-action-management-badges"><span className={`root-cause-action-status ${action.status.toLowerCase()}`}>{actionStatusLabels[action.status]}</span><span className={`corrective-action-deadline ${deadline.toLowerCase()}`}>{correctiveActionDeadlineLabels[deadline]}</span></div>
-              </header>
+               </header>
+               {action.ticket && onOpenTicket && <button type="button" className="text-button" onClick={() => onOpenTicket(action.ticket!.id)}>Ver ticket #{action.ticket.id.slice(-6).toUpperCase()}</button>}
+               {!readonly && action.workflowVersion === 0 && !action.ticket && <button type="button" className="text-button" onClick={() => void generateHistoricalTicket(action)} disabled={busy}>Generar ticket</button>}
               <div className="corrective-action-progress-summary"><div><span>Avance de implementación</span><strong>{percent}%</strong></div><span className="quality-progress-track"><i style={{ width: `${percent}%` }} /></span><small>{action.dueDate ? `Fecha límite: ${formatAuditCalendarDate(action.dueDate)}` : 'Sin fecha límite'}</small></div>
               <div className="corrective-action-management-grid"><div><span>Objetivo</span><p>{action.objective || 'No registrado'}</p></div><div><span>Plan de implementación</span><p>{action.implementationPlan || action.description}</p></div><div><span>Recursos</span><p>{action.resources || 'No registrados'}</p></div><div><span>Observaciones</span><p>{action.observations || 'Sin observaciones'}</p></div></div>
               <div className="corrective-action-requirements"><strong>Requisitos para finalizar</strong><span>{pendingCriteria.length === 0 ? 'Criterios de implementación completos' : `${pendingCriteria.length} criterio(s) obligatorio(s) pendiente(s)`}</span>{action.evidenceRequired && <span>{(action.evidences?.length ?? 0) + (action.evidenceFiles?.filter((file) => file.storageState === 'READY').length ?? 0) > 0 ? 'Evidencia disponible' : 'Evidencia requerida pendiente'}</span>}</div>

@@ -55,10 +55,9 @@ export function ChecklistCheckyReview({ context, auditTitle, proposals, visibleP
   return (
     <>
       {context && <section className="quality-checklist-activity-context" aria-label="Contexto de actividad">
-        <div>
-          <p className="detail-label">CONTEXTO DE ACTIVIDAD</p>
-          <h3>Preguntas solicitadas a Checky</h3>
-          <p>Actividad de origen: <strong>{context.activityTitle}</strong> · <strong>{context.processLabel ?? 'Actividad general'}</strong></p>
+        <div className="quality-checklist-context-copy">
+          <div className="quality-checklist-context-heading"><p className="detail-label">CONTEXTO DE ACTIVIDAD</p><h3>Preguntas solicitadas a Checky</h3></div>
+          <div className="quality-checklist-context-facts"><span><small>Actividad</small><strong>{context.activityTitle}</strong></span><span><small>Proceso vinculado</small><strong>{context.processLabel ?? 'Actividad general'}</strong></span></div>
           <div className="quality-checklist-context-generator">
             <label htmlFor={autoLink ? 'audit-plan-checky-dimension' : 'quality-checklist-context-dimension'}>Dimensión para Checky <span className="field-optional">Opcional</span>
               <select id={autoLink ? 'audit-plan-checky-dimension' : 'quality-checklist-context-dimension'} value={context.dimension} onChange={(event) => onDimensionChange(event.target.value as AuditChecklistAIDimension | '')} disabled={busy || aiGenerating || proposals.length > 0 || context.activityStatus !== 'IN_PROGRESS'}>
@@ -68,9 +67,8 @@ export function ChecklistCheckyReview({ context, auditTitle, proposals, visibleP
             </label>
             <button type="button" className="button secondary small-button" onClick={onGenerate} disabled={busy || aiGenerating || context.activityStatus !== 'IN_PROGRESS'} aria-busy={aiGenerating}>{aiGenerating ? 'Preparando sugerencias…' : 'Solicitar preguntas a Checky'}</button>
           </div>
-          <p>Dimensión enviada: <strong>{context.dimension ? auditChecklistAIDimensionLabels[context.dimension] : 'Todas las dimensiones'}</strong></p>
-          {contextualChecklistItemsCount > 0 && <p>{contextualChecklistItemsCount} pregunta(s) creada(s) en el checklist oficial.</p>}
-          {contextualChecklistItemsCount === 0 && <p>Revisa y acepta las propuestas; no se incorporarán hasta que las guardes explícitamente.</p>}
+          {aiGenerating && <div className="quality-checky-loading" role="status" aria-live="polite"><div className="quality-checky-loading-avatar"><img src={checkyImage} alt="Checky" /></div><div><strong>Checky está preparando las preguntas</strong><p>Analizando el contexto de la actividad y sus fuentes. Puedes esperar aquí; tus avances se conservarán.</p></div><span className="quality-checky-loading-dots" aria-hidden="true"><i /><i /><i /></span></div>}
+          <div className="quality-checklist-context-notes"><span>Dimensión enviada: <strong>{context.dimension ? auditChecklistAIDimensionLabels[context.dimension] : 'Todas las dimensiones'}</strong></span>{contextualChecklistItemsCount > 0 && <span>{contextualChecklistItemsCount} pregunta(s) creada(s) en el checklist oficial.</span>}{contextualChecklistItemsCount === 0 && <span>Revisa y acepta las propuestas; no se incorporarán hasta que las guardes explícitamente.</span>}</div>
         </div>
         {!autoLink && <div className="quality-checklist-activity-actions">
           {pendingIds.length > 0 && context.activityStatus === 'IN_PROGRESS' && !busy && <button type="button" className="button secondary small-button" onClick={onLinkAccepted} disabled={busy}>Vincular preguntas aceptadas</button>}
@@ -126,7 +124,7 @@ export function ChecklistCheckyReview({ context, auditTitle, proposals, visibleP
 
 export function ChecklistCheckyModal(props: ChecklistCheckyReviewProps & { context: ChecklistActivityContext }) {
   return <div className="drawer-backdrop centered-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) props.onClose?.() }}>
-    <section className="drawer centered-modal company-modal audit-checky-modal" role="dialog" aria-modal="true" aria-labelledby="audit-checky-modal-title">
+    <section className={`drawer centered-modal company-modal audit-checky-modal ${props.proposals.length > 0 ? 'has-results' : 'is-configuring'}`} role="dialog" aria-modal="true" aria-labelledby="audit-checky-modal-title">
       <header className="company-modal-header"><div className="company-modal-icon audit-checky-modal-icon">✦</div><div className="company-modal-title"><p className="eyebrow">REVISIÓN CONTEXTUAL</p><h2 id="audit-checky-modal-title">Preguntas para la actividad</h2><p className="company-modal-subtitle">Genera, revisa y vincula preguntas al checklist oficial sin salir de la ejecución.</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={props.onClose}>×</button></header>
       <div className="audit-checky-modal-body"><ChecklistCheckyReview {...props} autoLink /></div>
     </section>

@@ -4,19 +4,22 @@ import path from 'node:path'
 import { env } from './env.js'
 
 /**
- * Almacenamiento de los PDF de evidencia de los tickets. Los archivos viven en un directorio
+ * Almacenamiento privado de evidencias y documentos. Los archivos viven en un directorio
  * privado (EVIDENCE_UPLOAD_DIR, por defecto var/evidence, fuera de la raíz pública y de Vite):
  * la API nunca expone esa ruta y la descarga pasa por un endpoint autenticado que relee el bytes
- * de disco. El nombre con el que se guarda lo genera el servidor (UUID + ".pdf"), de modo que ni
+ * de disco. El nombre con el que se guarda lo genera el servidor (UUID + extensión permitida), de modo que ni
  * el nombre del archivo del cliente ni un id de la base pueden abrir un archivo arbitrario.
  *
- * Validación de la subida: extensión .pdf, MIME declarado application/pdf y firma real "%PDF-"
- * al inicio del bytes, además del tope de 10 MB. Las tres se comprueban ANTES de tocar disco; si
+ * Validación de la subida: las evidencias existentes aceptan PDF y los documentos de competencias
+ * aceptan PDF/JPG/PNG. La extensión, MIME y firma real se comprueban ANTES de tocar disco; si
  * alguna falla no se escribe nada y la petición se rechaza con un estado claro (415/413/400).
  */
 
 export const MAX_EVIDENCE_BYTES = 10 * 1024 * 1024
 export const EVIDENCE_MIME_TYPE = 'application/pdf'
+export const SUPPORTED_DOCUMENT_MIME_TYPES = ['application/pdf', 'image/jpeg', 'image/png'] as const
+export type SupportedDocumentMimeType = typeof SUPPORTED_DOCUMENT_MIME_TYPES[number]
+export type SupportedDocumentExtension = '.pdf' | '.jpg' | '.jpeg' | '.png'
 
 /** Error de validación de la subida, con su estado HTTP (413 tamaño, 415 tipo, 400 vacío). */
 export class EvidenceValidationError extends Error {
@@ -34,18 +37,32 @@ export const evidenceDirectory = (): string => path.resolve(env.EVIDENCE_UPLOAD_
 
 /**
  * Ruta absoluta de un archivo guardado. El nombre se valida contra el patrón que solo puede
- * generar el servidor (UUID + ".pdf"): cualquier otra cadena (separadores, "..", rutas) hace
+ * generar el servidor (UUID + extensión permitida): cualquier otra cadena (separadores, "..", rutas) hace
  * fallar la operación en lugar de salirse del directorio. Defensa en profundidad, no un control
  * principal: los nombres ya vienen de esta misma capa.
  */
 export const evidenceFilePath = (storedName: string): string => {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.pdf$/i.test(storedName)) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:pdf|jpe?g|png)$/i.test(storedName)) {
     throw new EvidenceValidationError(400, 'Referencia de archivo inválida')
   }
   return path.join(evidenceDirectory(), storedName)
 }
 
 const hasPdfSignature = (data: Buffer): boolean => data.length >= 5 && data.subarray(0, 5).toString('latin1') === '%PDF-'
+const hasJpegSignature = (data: Buffer): boolean => data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff
+const hasPngSignature = (data: Buffer): boolean => data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+
+const extensionForFilename = (filename: string): SupportedDocumentExtension | null => {
+  const extension = filename.slice(filename.lastIndexOf('.')).toLowerCase()
+  return extension === '.pdf' || extension === '.jpg' || extension === '.jpeg' || extension === '.png' ? extension : null
+}
+
+const mimeForExtension: Record<SupportedDocumentExtension, SupportedDocumentMimeType> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+}
 
 /**
  * Valida una subida sin tocar disco. Devuelve los valores ya saneados que se persisten (nombre
@@ -68,6 +85,19 @@ export const validateEvidenceUpload = (file: { filename: string; contentType: st
     throw new EvidenceValidationError(415, 'El contenido del archivo no corresponde a un PDF válido')
   }
   return { filename: file.filename, mimeType: EVIDENCE_MIME_TYPE, size: file.data.length }
+}
+
+/** Valida documentos de soporte de competencias sin confiar solo en el MIME del navegador. */
+export const validateDocumentUpload = (file: { filename: string; contentType: string | null; data: Buffer }): { filename: string; mimeType: SupportedDocumentMimeType; extension: SupportedDocumentExtension; size: number } => {
+  if (file.data.length === 0) throw new EvidenceValidationError(400, 'El documento de soporte está vacío')
+  if (file.data.length > MAX_EVIDENCE_BYTES) throw new EvidenceValidationError(413, `El archivo supera el tamaño máximo de ${Math.floor(MAX_EVIDENCE_BYTES / (1024 * 1024))} MB`)
+  const extension = extensionForFilename(file.filename)
+  if (!extension) throw new EvidenceValidationError(415, 'El documento debe ser un archivo PDF, JPG o PNG')
+  const mimeType = mimeForExtension[extension]
+  if ((file.contentType ?? '').toLowerCase() !== mimeType) throw new EvidenceValidationError(415, 'El tipo MIME del documento no coincide con su extensión')
+  const validSignature = extension === '.pdf' ? hasPdfSignature(file.data) : extension === '.png' ? hasPngSignature(file.data) : hasJpegSignature(file.data)
+  if (!validSignature) throw new EvidenceValidationError(415, 'El contenido del archivo no corresponde a un documento válido')
+  return { filename: file.filename, mimeType, extension, size: file.data.length }
 }
 
 /** Escribe el bytes con el nombre generado. "wx" falla si el archivo ya existiera: no pisar. */
@@ -104,4 +134,7 @@ export const removeEvidenceFiles = async (storedNames: readonly string[]): Promi
 }
 
 /** Nombre nuevo de archivo en disco: UUID (imprevisible e inyectable en la ruta con evidenceFilePath). */
-export const nextStoredName = (): string => `${randomUUID()}.pdf`
+export const nextStoredName = (extension: SupportedDocumentExtension = '.pdf'): string => {
+  if (!['.pdf', '.jpg', '.jpeg', '.png'].includes(extension)) throw new EvidenceValidationError(400, 'Extensión de archivo inválida')
+  return `${randomUUID()}${extension}`
+}

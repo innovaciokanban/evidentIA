@@ -43,7 +43,7 @@ function findErrorMessage(requestError: unknown, fallback: string): string {
   return fallback
 }
 
-export function QualityPage({ user, qualityIntent, initialAudits = [], initialLoading = true }: { user: { id: string; role: Role; companyId?: string | null }; qualityIntent?: { auditId: string; section: 'plan' } | null; initialAudits?: Audit[]; initialLoading?: boolean }) {
+export function QualityPage({ user, qualityIntent, onOpenTicket, initialAudits = [], initialLoading = true }: { user: { id: string; role: Role; companyId?: string | null }; qualityIntent?: { auditId: string; section: 'plan' } | null; onOpenTicket?: (ticketId: string) => void; initialAudits?: Audit[]; initialLoading?: boolean }) {
   const canWrite = user.role === 'SUPERUSER' || user.role === 'COMPANY_ADMIN'
   const [allUsers, setAllUsers] = useState<QualityUser[]>([])
   const [allProcesses, setAllProcesses] = useState<Process[]>([])
@@ -414,7 +414,8 @@ export function QualityPage({ user, qualityIntent, initialAudits = [], initialLo
            onBack={() => { setSelectedId(null); setSelectedSection('resumen') }}
           onEdit={() => void startEdit(selected)}
           onError={setFormError}
-          onNotice={setNotice}
+           onNotice={setNotice}
+           onOpenTicket={onOpenTicket}
         />
       ) : (
         workspaceView === 'audits' && !showForm ? (

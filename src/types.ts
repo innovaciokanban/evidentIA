@@ -442,6 +442,7 @@ export type Ticket = {
   status: TicketStatus
   priority: TicketPriority
   actionItemId?: string | null
+  auditCorrectiveActionId?: string | null
   dueDate?: string | null
   createdAt: string
   updatedAt: string
@@ -451,6 +452,12 @@ export type Ticket = {
     id: string
     responsibleId?: string | null
     actionPlan: Pick<ActionPlan, 'id' | 'title' | 'strategySource' | 'strategySourceRef' | 'strategyTitle' | 'strategyDescription'>
+  } | null
+  auditCorrectiveAction?: {
+    id: string
+    title: string
+    findingId: string
+    finding: { id: string; title: string; auditId: string }
   } | null
   /** Ciclo de aprobación que originó este ticket (0 o 1, porque RiskApproval.ticketId es único). */
   riskApprovals?: Array<{ id: string; riskId: string; risk: { id: string; code: string | null; name: string; processId: string } }>
@@ -1019,6 +1026,7 @@ export type AuditCorrectiveAction = {
   acceptanceCriteria?: AuditActionAcceptanceCriterion[]
   evidences?: AuditEvidence[]
   evidenceFiles?: Pick<AuditEvidenceFile, 'id' | 'storageState'>[]
+  ticket?: { id: string; title: string; description: string; status: TicketStatus; priority: TicketPriority; dueDate: string | null; assignedToId: string | null; assignedTo: Pick<User, 'id' | 'name' | 'isActive'> | null; updatedAt: string } | null
   createdAt: string
   updatedAt: string
 }
@@ -1351,6 +1359,14 @@ export type AuditProgramProcessPriority = {
 }
 
 export type AuditorType = 'INTERNAL' | 'EXTERNAL'
+export type AuditorCompetencyDocument = {
+  id: string
+  competencyId: string
+  filename: string
+  mimeType: string
+  size: number
+  createdAt: string
+}
 export type AuditorStatus = 'AVAILABLE' | 'UNAVAILABLE' | 'INACTIVE'
 export type AuditorCompetency = {
   id: string
@@ -1358,6 +1374,7 @@ export type AuditorCompetency = {
   name: string
   level: number
   evidence: string | null
+  documents?: AuditorCompetencyDocument[]
   createdAt: string
   updatedAt: string
 }

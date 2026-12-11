@@ -162,9 +162,9 @@ export const auditEventLabels: Record<AuditEventType, string> = {
   ROOT_CAUSE_CREATED: 'Causa raíz creada',
   ROOT_CAUSE_UPDATED: 'Causa raíz actualizada',
   ROOT_CAUSE_STATUS_CHANGED: 'Estado de la causa raíz',
-  ROOT_CAUSE_FIVE_WHY_STEP_CREATED: 'Paso de Five Whys creado',
-  ROOT_CAUSE_FIVE_WHY_STEP_UPDATED: 'Paso de Five Whys actualizado',
-  ROOT_CAUSE_FIVE_WHY_STEP_DELETED: 'Paso de Five Whys eliminado',
+  ROOT_CAUSE_FIVE_WHY_STEP_CREATED: 'Paso de 5 porqués creado',
+  ROOT_CAUSE_FIVE_WHY_STEP_UPDATED: 'Paso de 5 porqués actualizado',
+  ROOT_CAUSE_FIVE_WHY_STEP_DELETED: 'Paso de 5 porqués eliminado',
   CORRECTIVE_ACTION_CAUSE_LINKED: 'Causa vinculada a acción correctiva',
   CORRECTIVE_ACTION_CAUSE_UNLINKED: 'Causa desvinculada de acción correctiva',
   EFFICACY_EVALUATION_CREATED: 'Evaluación de eficacia planificada',
@@ -267,6 +267,24 @@ export const draftFromFinding = (finding: AuditFinding): FindingDraft => ({
   procedureId: finding.procedureId ?? '',
   efficacyVerification: finding.efficacyVerification ?? '',
 })
+
+const normalizeFindingText = (value: string): string => value.trim().replace(/\s+/g, ' ')
+
+export const findingTitleFromDescription = (description: string): string => {
+  const normalized = normalizeFindingText(description)
+  if (!normalized) return ''
+  if (normalized.length < 3) return `Hallazgo: ${normalized}`
+  if (normalized.length <= 200) return normalized
+  return `${normalized.slice(0, 197).trimEnd()}...`
+}
+
+export const findingDescriptionRepeatsTitle = (title: string, description: string): boolean => {
+  const normalizedTitle = normalizeFindingText(title)
+  const normalizedDescription = normalizeFindingText(description)
+  if (!normalizedTitle || !normalizedDescription) return false
+  if (normalizedTitle === normalizedDescription || normalizedTitle === `Hallazgo: ${normalizedDescription}`) return true
+  return normalizedTitle.endsWith('...') && normalizedDescription.startsWith(normalizedTitle.slice(0, -3))
+}
 
 export type EvidenceDraft = {
   name: string

@@ -52,7 +52,7 @@ const technicalLabels: Record<string, string> = {
   DRAFT: 'Borrador',
   CONFIRMED: 'Confirmado',
   MANUAL: 'Manual',
-  FIVE_WHYS: 'Five Whys',
+  FIVE_WHYS: '5 porqués',
   ISHIKAWA: 'Ishikawa',
   POTENTIAL: 'Potencial',
   DISCARDED: 'Descartada',
@@ -184,9 +184,9 @@ const rootCauseEventTitle = (event: AuditEvent): string | null => {
   if (normalized === 'root cause created') return 'Causa raíz creada'
   if (normalized === 'root cause analysis updated' || /^root cause analysis [\w-]+ updated$/.test(normalized)) return 'Análisis de causa raíz actualizado'
   if (normalized.startsWith('root cause analysis for finding ')) return 'Análisis de causa raíz creado'
-  if (normalized.match(/^five whys step \d+ created$/)) return 'Paso Five Whys creado'
-  if (normalized.match(/^five whys step \d+ updated$/)) return 'Paso Five Whys actualizado'
-  if (normalized.match(/^five whys step \d+ deleted$/)) return 'Paso Five Whys eliminado'
+  if (normalized.match(/^five whys step \d+ created$/)) return 'Paso de 5 porqués creado'
+  if (normalized.match(/^five whys step \d+ updated$/)) return 'Paso de 5 porqués actualizado'
+  if (normalized.match(/^five whys step \d+ deleted$/)) return 'Paso de 5 porqués eliminado'
   return null
 }
 

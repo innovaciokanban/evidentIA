@@ -100,7 +100,7 @@ function FiveWhyWorkspace({ analysis, readonly, busy, editor, draft, onOpenCreat
         </article>
       })}</div>}
       {editor?.analysisId === analysis.id && <form className="five-why-editor" onSubmit={onSave}>
-        <div className="root-cause-editor-heading"><strong>{editor.step ? 'Editar paso Five Whys' : 'Nuevo paso Five Whys'}</strong><span>La secuencia debe ser única. Puedes reorganizar el recorrido editando su número.</span></div>
+        <div className="root-cause-editor-heading"><strong>{editor.step ? 'Editar paso de 5 porqués' : 'Nuevo paso de 5 porqués'}</strong><span>La secuencia debe ser única. Puedes reorganizar el recorrido editando su número.</span></div>
         <label>Secuencia<input type="number" min="1" max="100" value={draft.sequence} onChange={(event) => onDraftChange({ ...draft, sequence: event.target.value })} required /></label>
         <label className="root-cause-field-wide">Pregunta<textarea value={draft.question} onChange={(event) => onDraftChange({ ...draft, question: event.target.value })} minLength={1} maxLength={2000} rows={2} required autoFocus /></label>
         <label className="root-cause-field-wide">Respuesta<textarea value={draft.answer} onChange={(event) => onDraftChange({ ...draft, answer: event.target.value })} minLength={1} maxLength={5000} rows={3} required /></label>
@@ -127,7 +127,7 @@ function IshikawaVisual({ analysis }: { analysis: AuditRootCauseAnalysis }) {
   )
 }
 
-export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice }: {
+export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onChanged, onError, onNotice, onDirtyChange, onStageSaved, onProgressChanged }: {
   auditId: string
   finding: AuditFinding
   users: QualityUser[]
@@ -135,6 +135,9 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
   onChanged: () => Promise<void> | void
   onError: (message: string) => void
   onNotice: (message: string) => void
+  onDirtyChange?: (dirty: boolean) => void
+  onStageSaved?: (completed: boolean) => void
+  onProgressChanged?: (summary: { analyses: number; confirmed: number } | null) => void
 }) {
   const [analyses, setAnalyses] = useState<AuditRootCauseAnalysis[]>([])
   const [loading, setLoading] = useState(true)
@@ -154,6 +157,20 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
   const counts = rootCauseCounts(analyses)
 
   useEffect(() => {
+    onDirtyChange?.(analysisEditor !== null || causeEditor !== null || causeDecision !== null || fiveWhyStepEditor !== null)
+  }, [analysisEditor, causeEditor, causeDecision, fiveWhyStepEditor, onDirtyChange])
+
+  useEffect(() => {
+    if (loading) return
+    const current = rootCauseCounts(analyses)
+    const confirmedInConfirmedAnalyses = analyses
+      .filter((analysis) => analysis.status === 'CONFIRMED')
+      .flatMap((analysis) => analysis.causes)
+      .filter((cause) => cause.status === 'CONFIRMED').length
+    onProgressChanged?.({ analyses: current.analyses, confirmed: confirmedInConfirmedAnalyses })
+  }, [analyses, loading, onProgressChanged])
+
+  useEffect(() => {
     let cancelled = false
     void (async () => {
       setAnalyses([])
@@ -170,6 +187,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
         if (!cancelled) setAnalyses(result.analyses)
       } catch (requestError) {
         if (!cancelled) {
+          onProgressChanged?.(null)
           const message = errorMessage(requestError, 'No se pudieron cargar los análisis de causa raíz.')
           setError(message)
           onError(message)
@@ -307,7 +325,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
     const analysis = analyses.find((candidate) => candidate.id === fiveWhyStepEditor.analysisId)
     const sequence = Number(fiveWhyStepDraft.sequence)
     if (!analysis || analysis.status !== 'DRAFT' || analysis.methodology !== 'FIVE_WHYS') {
-      setError('El análisis Five Whys ya no está disponible para editar.')
+      setError('El análisis de 5 porqués ya no está disponible para editar.')
       return
     }
     if (!Number.isInteger(sequence) || sequence < 1 || sequence > 100) {
@@ -334,9 +352,9 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
       setAnalyses((current) => fiveWhyStepEditor.step ? replaceStep(current, analysis.id, result.step) : appendStep(current, analysis.id, result.step))
       setFiveWhyStepEditor(null)
       await onChanged()
-      onNotice(fiveWhyStepEditor.step ? 'Paso Five Whys actualizado.' : 'Paso Five Whys añadido.')
+      onNotice(fiveWhyStepEditor.step ? 'Paso de 5 porqués actualizado.' : 'Paso de 5 porqués añadido.')
     } catch (requestError) {
-      const message = errorMessage(requestError, 'No se pudo guardar el paso Five Whys.')
+      const message = errorMessage(requestError, 'No se pudo guardar el paso de 5 porqués.')
       setError(message)
       onError(message)
     } finally {
@@ -346,7 +364,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
 
   async function deleteFiveWhyStep(analysis: AuditRootCauseAnalysis, step: AuditRootCauseFiveWhyStep) {
     if (busy || readonly || analysis.status !== 'DRAFT') return
-    const confirmed = await askConfirm({ title: 'Eliminar paso Five Whys', message: 'El paso se eliminará del recorrido de investigación.', confirmLabel: 'Eliminar paso' })
+    const confirmed = await askConfirm({ title: 'Eliminar paso de 5 porqués', message: 'El paso se eliminará del recorrido de investigación.', confirmLabel: 'Eliminar paso' })
     if (!confirmed) return
     setBusy(true)
     setError('')
@@ -354,9 +372,9 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
       await api<void>(`/audits/${auditId}/findings/${finding.id}/root-cause-analyses/${analysis.id}/five-why-steps/${step.id}`, { method: 'DELETE' })
       setAnalyses((current) => removeStep(current, analysis.id, step.id))
       await onChanged()
-      onNotice('Paso Five Whys eliminado.')
+      onNotice('Paso de 5 porqués eliminado.')
     } catch (requestError) {
-      const message = errorMessage(requestError, 'No se pudo eliminar el paso Five Whys.')
+      const message = errorMessage(requestError, 'No se pudo eliminar el paso de 5 porqués.')
       setError(message)
       onError(message)
     } finally {
@@ -379,6 +397,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
       const result = await api<{ cause: AuditRootCause }>(`/audits/${auditId}/findings/${finding.id}/root-cause-analyses/${analysis.id}/causes/${cause.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'CONFIRMED' }) })
       setAnalyses((current) => replaceCause(current, analysis.id, result.cause))
       await onChanged()
+      onStageSaved?.(true)
       onNotice('Causa raíz confirmada.')
     } catch (requestError) {
       const message = errorMessage(requestError, 'No se pudo confirmar la causa raíz.')
@@ -432,6 +451,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
       const result = await api<{ analysis: AuditRootCauseAnalysis }>(`/audits/${auditId}/findings/${finding.id}/root-cause-analyses/${analysis.id}/status`, { method: 'POST', body: JSON.stringify({ status: 'CONFIRMED' }) })
       setAnalyses((current) => replaceAnalysis(current, result.analysis))
       await onChanged()
+      onStageSaved?.(true)
       onNotice('Análisis de causa raíz confirmado. Quedó en solo lectura.')
     } catch (requestError) {
       const message = errorMessage(requestError, 'No se pudo confirmar el análisis de causa raíz.')
@@ -476,7 +496,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
           <div className="root-cause-editor-heading"><strong>{analysisEditor.mode === 'create' ? 'Nuevo análisis' : 'Editar análisis'}</strong><span>{rootCauseMethodDescriptions[analysisDraft.methodology]}</span></div>
           <label className="root-cause-field-wide">Descripción del problema<textarea value={analysisDraft.problemDescription} onChange={(event) => setAnalysisDraft((current) => ({ ...current, problemDescription: event.target.value }))} minLength={1} maxLength={5000} rows={4} required autoFocus /></label>
           <label>Responsable<select value={analysisDraft.responsibleId} onChange={(event) => setAnalysisDraft((current) => ({ ...current, responsibleId: event.target.value }))}><option value="">Sin asignar</option>{availableUsers.map((user) => <option value={user.id} key={user.id}>{userOptionLabel(user)}</option>)}</select></label>
-          <label>Metodología<select value={analysisDraft.methodology} onChange={(event) => setAnalysisDraft((current) => ({ ...current, methodology: event.target.value as RootCauseAnalysisDraft['methodology'] }))} disabled={methodologyLocked}><option value="MANUAL">Manual</option><option value="FIVE_WHYS">Five Whys</option><option value="ISHIKAWA">Ishikawa</option></select>{methodologyLocked && <small className="root-cause-field-note">No puedes cambiar la metodología mientras existan pasos Five Whys.</small>}</label>
+          <label>Metodología<select value={analysisDraft.methodology} onChange={(event) => setAnalysisDraft((current) => ({ ...current, methodology: event.target.value as RootCauseAnalysisDraft['methodology'] }))} disabled={methodologyLocked}><option value="MANUAL">Manual</option><option value="FIVE_WHYS">5 porqués</option><option value="ISHIKAWA">Ishikawa</option></select>{methodologyLocked && <small className="root-cause-field-note">No puedes cambiar la metodología mientras existan pasos de 5 porqués.</small>}</label>
           <div className="root-cause-method-preview root-cause-field-wide"><strong>{rootCauseMethodLabels[analysisDraft.methodology]}</strong><span>{rootCauseMethodDescriptions[analysisDraft.methodology]}</span></div>
           <div className="procedure-form-actions root-cause-field-wide"><button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar análisis'}</button><button type="button" className="button secondary" onClick={() => setAnalysisEditor(null)} disabled={busy}>Cancelar</button></div>
         </form>
@@ -517,7 +537,7 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
                       )
                     })}</div>}
                     {causeEditor?.analysisId === analysis.id && (
-                       <form className="root-cause-editor root-cause-cause-editor" onSubmit={saveCause}><div className="root-cause-editor-heading"><strong>{causeEditor.cause ? 'Editar causa potencial' : 'Añadir causa potencial'}</strong><span>La evidencia de soporte es descriptiva; no adjunta archivos oficiales.</span></div><label className="root-cause-field-wide">Descripción<input value={causeDraft.description} onChange={(event) => setCauseDraft((current) => ({ ...current, description: event.target.value }))} maxLength={5000} minLength={1} required autoFocus /></label><label>Justificación<textarea value={causeDraft.justification} onChange={(event) => setCauseDraft((current) => ({ ...current, justification: event.target.value }))} maxLength={5000} rows={3} /></label><label>Evidencia de soporte descriptiva<textarea value={causeDraft.supportingEvidence} onChange={(event) => setCauseDraft((current) => ({ ...current, supportingEvidence: event.target.value }))} maxLength={5000} rows={3} /></label>{analysis.methodology === 'ISHIKAWA' && <label>Categoría Ishikawa<input value={causeDraft.ishikawaCategory} onChange={(event) => setCauseDraft((current) => ({ ...current, ishikawaCategory: event.target.value }))} list="ishikawa-category-suggestions" maxLength={160} required /><small className="root-cause-field-note">Elige una sugerencia o escribe una categoría propia.</small><datalist id="ishikawa-category-suggestions">{ishikawaCategorySuggestions.map((category) => <option value={category} key={category} />)}</datalist></label>}<div className="procedure-form-actions root-cause-field-wide"><button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar causa'}</button><button type="button" className="button secondary" onClick={() => setCauseEditor(null)} disabled={busy}>Cancelar</button></div></form>
+                        <form className="root-cause-editor root-cause-cause-editor" onSubmit={saveCause}><div className="root-cause-editor-heading"><strong>{causeEditor.cause ? 'Editar causa potencial' : 'Añadir causa potencial'}</strong><span>La evidencia de soporte es descriptiva; no adjunta archivos oficiales.</span></div><label className="root-cause-field-wide">Descripción<input value={causeDraft.description} onChange={(event) => setCauseDraft((current) => ({ ...current, description: event.target.value }))} maxLength={5000} minLength={1} required autoFocus /></label><label>Justificación<textarea value={causeDraft.justification} onChange={(event) => setCauseDraft((current) => ({ ...current, justification: event.target.value }))} maxLength={5000} rows={3} /></label><label>Evidencia de soporte descriptiva<textarea value={causeDraft.supportingEvidence} onChange={(event) => setCauseDraft((current) => ({ ...current, supportingEvidence: event.target.value }))} maxLength={5000} rows={3} /></label>{analysis.methodology === 'ISHIKAWA' && <label>Categoría Ishikawa<input value={causeDraft.ishikawaCategory} onChange={(event) => setCauseDraft((current) => ({ ...current, ishikawaCategory: event.target.value }))} list="ishikawa-category-suggestions" maxLength={160} required /><small className="root-cause-field-note">Elige una sugerencia o escribe una categoría propia.</small><datalist id="ishikawa-category-suggestions">{ishikawaCategorySuggestions.map((category) => <option value={category} key={category} />)}</datalist></label>}<div className="procedure-form-actions root-cause-field-wide"><button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar causa'}</button><button type="button" className="button secondary" onClick={() => setCauseEditor(null)} disabled={busy}>Cancelar</button></div></form>
                     )}
                      {!readonly && analysis.status === 'DRAFT' && <div className="root-cause-analysis-actions"><button type="button" className="button secondary small-button" onClick={() => openEditAnalysis(analysis)} disabled={busy}>Editar análisis</button><button type="button" className="button primary small-button" onClick={() => void confirmAnalysis(analysis)} disabled={busy}>Confirmar análisis</button></div>}
                   </div>
