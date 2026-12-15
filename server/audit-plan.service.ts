@@ -1,6 +1,7 @@
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express'
 import { AuditEventType, Prisma, type PrismaClient } from '@prisma/client'
 import { createNotificationIfAbsent } from './notifications.js'
+import { evaluateAuditPlanCompletion, type AuditPlanCompletionActor, type AuditPlanCompletionSummary } from './audit-plan-completion.service.js'
 import {
   auditPlanActivityCreateSchema,
   auditPlanActivityAuditorsSchema,
@@ -278,7 +279,7 @@ const assertPlanReady = async (db: AuditPlanDb, audit: AuditContext, plan: PlanW
   return warnings
 }
 
-const planView = (plan: PlanWithRelations) => ({
+const planView = (plan: PlanWithRelations, completion?: AuditPlanCompletionSummary | null) => ({
   id: plan.id,
   auditId: plan.auditId,
   methodology: plan.methodology,
@@ -289,6 +290,9 @@ const planView = (plan: PlanWithRelations) => ({
   preparedBy: plan.preparedBy,
   approvedBy: plan.approvedBy,
   approvedAt: plan.approvedAt,
+  completedAt: plan.completedAt,
+  completionSummary: plan.completionSummary,
+  completion: completion ?? null,
   approvalRequests: (plan.approvalRequests ?? []).map((approval) => ({
     id: approval.id,
     status: approval.status,
@@ -470,8 +474,12 @@ type AuditPlanServiceArgs = {
 export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddleware }: AuditPlanServiceArgs): void => {
   app.get('/api/audits/:auditId/plan', authMiddleware, route(async (request, response) => {
     const audit = await findAudit(db, request, String(request.params.auditId))
-    const plan = await db.auditPlan.findUnique({ where: { auditId: audit.id }, include: planInclude })
-    response.json({ plan: plan ? planView(plan) : null })
+    const result = await runInTransaction(db, async (tx) => {
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, undefined, 'preview')
+      const plan = await tx.auditPlan.findUnique({ where: { auditId: audit.id }, include: planInclude })
+      return { plan, completion: completion?.summary ?? null }
+    })
+    response.json({ plan: result.plan ? planView(result.plan, result.completion) : null })
   }))
 
   app.get('/api/audits/:auditId/plan/approval-candidates', authMiddleware, adminMiddleware, route(async (request, response) => {
@@ -681,6 +689,10 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
           : `El plan de auditoría fue devuelto para ajustes.${parsed.data.resolutionComment ? ` Motivo: ${parsed.data.resolutionComment}` : ''}`,
         link: auditPlanApprovalLink(audit.id, approval.id),
       }, { companyId: audit.companyId })
+      if (nextStatus === 'APPROVED') {
+        const completion = await evaluateAuditPlanCompletion(tx, audit.id, request.user as AuditPlanCompletionActor)
+        if (completion?.finalized) return tx.auditPlan.findUniqueOrThrow({ where: { id: existing.id }, include: planInclude })
+      }
       return updated
     })
     response.json({ plan: planView(plan), ...(warnings.length > 0 ? { warnings } : {}) })
@@ -955,7 +967,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       return
     }
     let warnings: string[] = []
-    const plan = await runInTransaction(db, async (tx) => {
+    const result = await runInTransaction(db, async (tx) => {
       const audit = await lockAndRefreshAudit(tx, request, String(request.params.auditId))
       const existingPlan = await findPlan(tx, audit)
       assertExecutionContext(audit, existingPlan)
@@ -988,9 +1000,10 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
         ],
         metadata: { planId: existingPlan.id, activityId: activity.id, warnings },
       })
-      return tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude })
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, request.user as AuditPlanCompletionActor)
+      return { plan: await tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude }), completion: completion?.summary ?? null }
     })
-    response.json({ plan: planView(plan), ...(warnings.length > 0 ? { warnings } : {}) })
+    response.json({ plan: planView(result.plan, result.completion), ...(warnings.length > 0 ? { warnings } : {}) })
   }))
 
   app.post('/api/audits/:auditId/plan/activities/:activityId/execution/cancel', authMiddleware, adminMiddleware, route(async (request, response) => {
@@ -999,7 +1012,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       response.status(400).json({ error: 'Invalid activity execution cancellation data', details: parsed.error.issues })
       return
     }
-    const plan = await runInTransaction(db, async (tx) => {
+    const result = await runInTransaction(db, async (tx) => {
       const audit = await lockAndRefreshAudit(tx, request, String(request.params.auditId))
       const existingPlan = await findPlan(tx, audit)
       assertExecutionContext(audit, existingPlan)
@@ -1020,9 +1033,10 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
         ],
         metadata: { planId: existingPlan.id, activityId: activity.id },
       })
-      return tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude })
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, request.user as AuditPlanCompletionActor)
+      return { plan: await tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude }), completion: completion?.summary ?? null }
     })
-    response.json({ plan: planView(plan) })
+    response.json({ plan: planView(result.plan, result.completion) })
   }))
 
   const replaceActivityLinks = (resource: 'checklistItems' | 'evidences' | 'evidenceFiles' | 'findings') =>
@@ -1034,7 +1048,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
         return
       }
       const ids = (parsed.data as Record<string, string[]>)[field]
-      const plan = await runInTransaction(db, async (tx) => {
+      const result = await runInTransaction(db, async (tx) => {
         const audit = await lockAndRefreshAudit(tx, request, String(request.params.auditId))
         const existingPlan = await findPlan(tx, audit)
         assertExecutionContext(audit, existingPlan)
@@ -1095,9 +1109,10 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
           })
           await writeResourceLinkEvents(tx, audit.id, existingPlan.id, activity, request, resource, changes)
         }
-        return tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude })
+        const completion = await evaluateAuditPlanCompletion(tx, audit.id, request.user as AuditPlanCompletionActor)
+        return { plan: await tx.auditPlan.findUniqueOrThrow({ where: { id: existingPlan.id }, include: planInclude }), completion: completion?.summary ?? null }
       })
-      response.json({ plan: planView(plan) })
+      response.json({ plan: planView(result.plan, result.completion) })
     })
 
   app.put('/api/audits/:auditId/plan/activities/:activityId/execution/checklist-items', authMiddleware, adminMiddleware, replaceActivityLinks('checklistItems'))

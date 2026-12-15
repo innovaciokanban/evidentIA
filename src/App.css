@@ -2873,9 +2873,11 @@ tbody td { padding: 14px 20px; white-space: nowrap; }
 .audit-plan-status.draft { color: var(--amber); background: var(--amber-light); }
 .audit-plan-status.ready { color: var(--blue); background: var(--blue-light); }
 .audit-plan-status.approved { color: var(--green); background: var(--green-light); }
+.audit-plan-status.finalizado { color: #0f766e; background: #ccfbf1; }
 .audit-plan-status.cancelled { color: var(--muted); background: var(--bg-hover); }
 .audit-plan-approval-note, .audit-plan-ready-note { margin: 0; padding: 11px 13px; border-left: 3px solid var(--green); color: #166534; background: var(--green-light); font-size: 12px; line-height: 1.5; }
 .audit-plan-ready-note { border-left-color: var(--blue); color: var(--ink-secondary); background: var(--blue-light); }
+.audit-plan-completed-note { margin: 0; padding: 11px 13px; border-left: 3px solid #0f766e; color: #115e59; background: #ccfbf1; font-size: 12px; line-height: 1.5; }
 .audit-plan-approval-history { display: grid; gap: 12px; padding: 14px 16px; border: 1px solid var(--border-light); border-left: 3px solid var(--purple); border-radius: var(--radius); background: var(--bg); }
 .audit-plan-approval-history-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .audit-plan-approval-history-heading h3 { margin: 0; color: var(--ink); font: 700 14px/1.2 'Space Grotesk', sans-serif; }
@@ -2907,6 +2909,23 @@ tbody td { padding: 14px 20px; white-space: nowrap; }
 .audit-plan-progress-track i { display: block; height: 100%; border-radius: inherit; background: var(--blue); }
 .audit-plan-progress-facts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px 14px; color: var(--muted); font-size: 10.5px; }
 .audit-plan-progress-facts strong { color: var(--ink-secondary); font-size: 13px; }
+.audit-plan-completion { display: grid; gap: 14px; padding: 16px; border: 1px solid var(--green-border); border-radius: var(--radius); background: linear-gradient(135deg, var(--green-light), var(--surface)); }
+.audit-plan-completion-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.audit-plan-completion-heading h3 { margin: 0; color: var(--ink); font: 700 17px/1.15 'Space Grotesk', sans-serif; }
+.audit-plan-completion-heading > span { color: var(--muted); font-size: 11px; font-weight: 700; }
+.audit-plan-completion-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.audit-plan-completion-metric { display: grid; gap: 7px; padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--surface); }
+.audit-plan-completion-metric > div:first-child { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.audit-plan-completion-metric strong { color: var(--ink); font: 700 21px/1 'Space Grotesk', sans-serif; }
+.audit-plan-completion-metric span { color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+.audit-plan-completion-metric small { color: var(--muted); font-size: 10.5px; line-height: 1.35; }
+.audit-plan-completion-track { display: block; height: 7px; overflow: hidden; border-radius: 999px; background: var(--bg-hover); }
+.audit-plan-completion-track i { display: block; height: 100%; border-radius: inherit; background: #0f766e; }
+.audit-plan-completion-pending { display: grid; gap: 8px; padding-top: 4px; }
+.audit-plan-completion-pending > strong { color: var(--ink-secondary); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.audit-plan-completion-pending ul { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.audit-plan-completion-pending li { display: flex; justify-content: space-between; gap: 12px; color: var(--ink-secondary); font-size: 12px; }
+.audit-plan-completion-pending b { color: #b45309; }
 .audit-plan-content-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .audit-plan-content-grid > div { min-width: 0; padding: 13px 14px; border: 1px solid var(--border-light); border-radius: var(--radius); background: var(--surface); }
 .audit-plan-content-grid p { margin: 0; color: var(--ink-secondary); font-size: 12.5px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
@@ -3267,6 +3286,7 @@ tbody td { padding: 14px 20px; white-space: nowrap; }
 @media (max-width: 900px) {
   .audit-team-indicators { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .audit-plan-progress-summary { grid-template-columns: minmax(150px, .8fr) minmax(150px, 1.2fr); }
+  .audit-plan-completion-metrics { grid-template-columns: 1fr; }
   .audit-plan-progress-facts { grid-column: 1 / -1; justify-content: flex-start; }
 }
 

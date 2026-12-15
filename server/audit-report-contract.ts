@@ -8,6 +8,16 @@ const reportPersonSchema = z.object({
   isActive: z.boolean(),
 }).strict()
 
+const reportTicketSchema = z.object({
+  id: z.string(),
+  actionId: z.string(),
+  title: z.string(),
+  status: z.string(),
+  priority: z.string(),
+  dueDate: nullableText,
+  updatedAt: z.string(),
+}).strict()
+
 const reportActionSchema = z.object({
   id: z.string(),
   title: z.string(),
@@ -24,6 +34,7 @@ const reportActionSchema = z.object({
   followUpId: nullableText,
   followUpReason: nullableText,
   followUpJustification: nullableText,
+  ticket: reportTicketSchema.nullable().optional(),
   progress: z.array(z.object({
     note: z.string(),
     percent: z.number().int().nullable(),
@@ -105,6 +116,8 @@ export const auditReportSnapshotSchema = z.object({
       nonConform: z.number().int(),
       findingsTotal: z.number().int(),
       findingsOpen: z.number().int(),
+      ticketTotal: z.number().int().optional(),
+      ticketsOpen: z.number().int().optional(),
     }).strict(),
     findings: z.array(z.object({
       id: z.string(),
@@ -124,6 +137,7 @@ export const auditReportSnapshotSchema = z.object({
       actions: z.array(reportActionSchema),
       efficacyEvaluations: z.array(reportEvaluationSchema),
     }).strict()),
+    tickets: z.array(reportTicketSchema).optional(),
     evidences: z.array(z.object({ id: z.string(), name: z.string(), description: z.string(), url: z.string() }).strict()),
     evidenceFiles: z.array(z.object({ id: z.string(), filename: z.string(), storageState: z.string(), size: z.number().int() }).strict()),
   }).strict(),

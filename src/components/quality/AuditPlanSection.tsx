@@ -137,6 +137,7 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
   const summary = useMemo(() => independenceSummary(members), [members])
   const completedActivities = agenda.filter((activity) => activity.status === 'COMPLETED').length
   const agendaProgress = agenda.length > 0 ? Math.round((completedActivities / agenda.length) * 100) : 0
+  const completion = plan?.completion ?? plan?.completionSummary ?? null
 
   function updatePlan(nextPlan: AuditPlan) {
     setPlan(nextPlan)
@@ -431,6 +432,7 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
             </header>
             {planError && <p className="form-error" role="alert">{planError}</p>}
             {plan.status === 'APPROVED' && plan.approvedBy && <p className="audit-plan-approval-note" role="status">Aprobado por <strong>{plan.approvedBy.name}</strong> el {formatDate(plan.approvedAt)}. El contenido aprobado es de solo lectura.</p>}
+            {plan.status === 'FINALIZADO' && <p className="audit-plan-completed-note" role="status"><strong>Plan finalizado.</strong> Se completó el {formatDate(plan.completedAt)}. El historial y los informes oficiales aprobados permanecen sin cambios.</p>}
             {plan.status === 'READY' && pendingApproval && <p className="audit-plan-ready-note" role="status"><strong>Pendiente de aprobación.</strong> Aprobador designado: <strong>{pendingApproval.approver.name}</strong>. Solicitud enviada el {formatDate(pendingApproval.requestedAt)}.</p>}
             {plan.status === 'READY' && !pendingApproval && <p className="audit-plan-ready-note" role="status">Este plan histórico está listo para aprobación, pero todavía no tiene un aprobador asignado.</p>}
             {(plan.approvalRequests?.length ?? 0) > 0 && <ApprovalHistory approvals={plan.approvalRequests} />}
@@ -446,6 +448,7 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
                <span className="audit-plan-progress-track" role="progressbar" aria-label="Actividades completadas" aria-valuemin={0} aria-valuemax={agenda.length || 1} aria-valuenow={completedActivities}><i style={{ width: `${agendaProgress}%` }} /></span>
                <div className="audit-plan-progress-facts"><span><strong>{agenda.filter((activity) => activity.status === 'IN_PROGRESS').length}</strong> en curso</span><span><strong>{agenda.filter((activity) => activity.status === 'PLANNED').length}</strong> programadas</span></div>
              </div>
+             {completion && <PlanCompletionSummary completion={completion} />}
              <div className="audit-plan-content-grid">
               <PlanField label="Metodología" value={plan.methodology} />
               <PlanField label="Método de muestreo" value={plan.samplingMethod} empty="No especificado." />
@@ -487,6 +490,20 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
        {decisionModalOpen && canDecideApproval && <PlanReturnModal comment={decisionComment} saving={decisionSaving} error={planError} onComment={setDecisionComment} onSubmit={(event) => void submitReturnDecision(event)} onClose={() => { if (!decisionSaving) setDecisionModalOpen(false) }} />}
     </div>
   )
+}
+
+export function PlanCompletionSummary({ completion }: { completion: NonNullable<AuditPlan['completion']> }) {
+  const percent = (done: number, total: number) => total === 0 ? 100 : Math.round((done / total) * 100)
+  const metrics = [
+    { key: 'activities', label: 'Actividades', done: completion.activities.total - completion.activities.pending, total: completion.activities.total, detail: `${completion.activities.completed} ejecutadas · ${completion.activities.cancelled} justificadas` },
+    { key: 'findings', label: 'Hallazgos', done: completion.findings.closed, total: completion.findings.total, detail: `${completion.findings.closed} verificados · ${completion.findings.pending} pendientes` },
+    { key: 'tickets', label: 'Tickets', done: completion.tickets.resolvedOrClosed, total: completion.tickets.total, detail: completion.tickets.total === 0 ? 'Sin tickets relacionados' : `${completion.tickets.resolvedOrClosed} resueltos o cerrados · ${completion.tickets.pending} pendientes` },
+  ]
+  return <section className="audit-plan-completion" aria-labelledby="audit-plan-completion-title">
+    <div className="audit-plan-completion-heading"><div><p className="detail-label">CONTROL DE CIERRE</p><h3 id="audit-plan-completion-title">Cumplimiento del plan</h3></div><span>{completion.pending.length === 0 ? 'Sin pendientes' : `${completion.pending.length} requisito(s) pendiente(s)`}</span></div>
+    <div className="audit-plan-completion-metrics">{metrics.map((metric) => <div className="audit-plan-completion-metric" key={metric.key}><div><strong>{percent(metric.done, metric.total)}%</strong><span>{metric.label}</span></div><div className="audit-plan-completion-track" role="progressbar" aria-label={`Avance de ${metric.label.toLowerCase()}`} aria-valuemin={0} aria-valuemax={metric.total || 1} aria-valuenow={metric.done}><i style={{ width: `${percent(metric.done, metric.total)}%` }} /></div><small>{metric.total === 0 ? '0 registros' : `${metric.done} de ${metric.total}`} · {metric.detail}</small></div>)}</div>
+    {completion.pending.length > 0 && <div className="audit-plan-completion-pending" role="status"><strong>Requisitos pendientes</strong><ul>{completion.pending.map((item) => <li key={item.key}><span>{item.label}</span><b>{item.count}</b></li>)}</ul></div>}
+  </section>
 }
 
 const approvalStatusLabels: Record<AuditPlanApproval['status'], string> = {

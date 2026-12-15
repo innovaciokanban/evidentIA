@@ -1251,7 +1251,7 @@ export type AuditReportSnapshot = {
     procedures: Array<{ id: string; code: string; name: string }>
     plan: { methodology: string | null; samplingMethod: string | null; resources: string | null; status: string | null; activities: Array<{ id: string; title: string; type: string; status: string; scheduledStart: string; scheduledEnd: string; executionResult: string | null; executionObservations: string | null }> } | null
     checklists: Array<{ id: string; name: string; items: Array<{ id: string; description: string; criteria: string; result: string; observations: string | null; required: boolean }> }>
-    results: { checklistTotal: number; checklistEvaluated: number; conform: number; nonConform: number; findingsTotal: number; findingsOpen: number }
+    results: { checklistTotal: number; checklistEvaluated: number; conform: number; nonConform: number; findingsTotal: number; findingsOpen: number; ticketTotal?: number; ticketsOpen?: number }
     findings: Array<{
       id: string
       title: string
@@ -1267,9 +1267,10 @@ export type AuditReportSnapshot = {
       procedure: { id: string; code: string; name: string } | null
       evidences: Array<{ id: string; name: string; description: string; url: string }>
       evidenceFiles: Array<{ id: string; filename: string; storageState: string; size: number }>
-      actions: Array<{ id: string; title: string; description: string; objective: string | null; implementationPlan: string | null; responsible: { id: string; name: string; isActive: boolean } | null; priority: string; status: string; required: boolean; dueDate: string | null; completedAt: string | null; progressPercent: number; followUpId: string | null; followUpReason: string | null; followUpJustification: string | null; progress: Array<{ note: string; percent: number | null; createdAt: string }> }>
+      actions: Array<{ id: string; title: string; description: string; objective: string | null; implementationPlan: string | null; responsible: { id: string; name: string; isActive: boolean } | null; priority: string; status: string; required: boolean; dueDate: string | null; completedAt: string | null; progressPercent: number; followUpId: string | null; followUpReason: string | null; followUpJustification: string | null; ticket?: { id: string; actionId: string; title: string; status: string; priority: string; dueDate: string | null; updatedAt: string } | null; progress: Array<{ note: string; percent: number | null; createdAt: string }> }>
       efficacyEvaluations: Array<{ id: string; status: string; outcome: string; responsible: { id: string; name: string; isActive: boolean } | null; scope: string; conclusion: string | null; recurrenceDetected: boolean; completedAt: string | null }>
     }>
+    tickets?: Array<{ id: string; actionId: string; title: string; status: string; priority: string; dueDate: string | null; updatedAt: string }>
     evidences: Array<{ id: string; name: string; description: string; url: string }>
     evidenceFiles: Array<{ id: string; filename: string; storageState: string; size: number }>
   }
@@ -1430,7 +1431,7 @@ export type AuditTeamResponse = {
   history: AuditTeamMember[]
 }
 
-export type AuditPlanStatus = 'DRAFT' | 'READY' | 'APPROVED' | 'CANCELLED'
+export type AuditPlanStatus = 'DRAFT' | 'READY' | 'APPROVED' | 'FINALIZADO' | 'CANCELLED'
 export type AuditPlanApprovalStatus = 'PENDING' | 'APPROVED' | 'RETURNED' | 'CANCELLED'
 export type AuditPlanActivityType = 'OPENING_MEETING' | 'DOCUMENT_REVIEW' | 'INTERVIEW' | 'PROCESS_REVIEW' | 'CLOSING_MEETING' | 'OTHER'
 export type AuditPlanActivityStatus = 'PLANNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
@@ -1498,6 +1499,15 @@ export type AuditPlanApproval = {
   approver: AuditPlanApprovalPerson
   decidedBy: AuditPlanApprovalPerson | null
 }
+export type AuditPlanCompletionSummary = {
+  schemaVersion: 1
+  activities: { total: number; completed: number; cancelled: number; pending: number }
+  findings: { total: number; closed: number; pending: number }
+  actions: { total: number; completed: number; cancelled: number; pending: number }
+  tickets: { total: number; resolvedOrClosed: number; pending: number }
+  efficacy: { required: number; satisfied: number; pending: number }
+  pending: Array<{ key: string; count: number; label: string }>
+}
 export type AuditPlan = {
   id: string
   auditId: string
@@ -1509,6 +1519,9 @@ export type AuditPlan = {
   preparedBy: AuditPlanPerson | null
   approvedBy: AuditPlanPerson | null
   approvedAt: string | null
+  completedAt: string | null
+  completionSummary: AuditPlanCompletionSummary | null
+  completion: AuditPlanCompletionSummary | null
   approvalRequests: AuditPlanApproval[]
   activities: AuditPlanActivity[]
   createdAt: string

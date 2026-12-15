@@ -1778,6 +1778,7 @@ enum AuditPlanStatus {
   DRAFT
   READY
   APPROVED
+  FINALIZADO
   CANCELLED
 }
 
@@ -2027,6 +2028,9 @@ model AuditPlan {
   preparedById   String?
   approvedById   String?
   approvedAt     DateTime?
+  completedAt     DateTime?
+  // Snapshot compacto de conteos y pendientes al finalizar; no replica informes ni entidades.
+  completionSummary Json?
   audit          Audit               @relation(fields: [auditId], references: [id], onDelete: Cascade)
   preparedBy     User?               @relation("AuditPlanPreparers", fields: [preparedById], references: [id], onDelete: SetNull)
   approvedBy     User?               @relation("AuditPlanApprovers", fields: [approvedById], references: [id], onDelete: SetNull)

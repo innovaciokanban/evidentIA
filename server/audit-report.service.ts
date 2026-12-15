@@ -57,6 +57,7 @@ const reportSourceInclude = {
         include: {
           responsible: { select: { id: true, name: true, isActive: true } },
           progress: { orderBy: { createdAt: 'asc' as const }, select: { note: true, percent: true, createdAt: true } },
+          ticket: { select: { id: true, title: true, status: true, priority: true, dueDate: true, updatedAt: true } },
         },
       },
       efficacyEvaluations: {
@@ -157,6 +158,7 @@ const officialFromSource = (source: ReportSource) => {
       followUpId: action.followUpId,
       followUpReason: action.followUpReason,
       followUpJustification: action.followUpJustification,
+      ticket: action.ticket?.updatedAt ? { id: action.ticket.id, actionId: action.id, title: action.ticket.title, status: action.ticket.status, priority: action.ticket.priority, dueDate: iso(action.ticket.dueDate), updatedAt: action.ticket.updatedAt.toISOString() } : null,
       progress: action.progress.map((entry) => ({ note: entry.note, percent: entry.percent, createdAt: entry.createdAt.toISOString() })),
     })),
     efficacyEvaluations: finding.efficacyEvaluations.map((evaluation) => ({
@@ -171,6 +173,7 @@ const officialFromSource = (source: ReportSource) => {
     })),
   }))
   const checklistItems = source.checklists.flatMap((checklist) => checklist.items)
+  const tickets = findings.flatMap((finding) => finding.actions.flatMap((action) => action.ticket ? [action.ticket] : []))
   return {
     identification: { code: source.code, title: source.title, auditType: source.auditType, process: source.process },
     objectives: source.objectives,
@@ -214,8 +217,11 @@ const officialFromSource = (source: ReportSource) => {
       nonConform: checklistItems.filter((item) => item.result === 'NON_CONFORM').length,
       findingsTotal: findings.length,
       findingsOpen: findings.filter((finding) => finding.status !== 'VERIFIED').length,
+      ticketTotal: tickets.length,
+      ticketsOpen: tickets.filter((ticket) => ticket.status !== 'RESOLVED' && ticket.status !== 'CLOSED').length,
     },
     findings,
+    tickets,
     evidences: source.evidences.map((evidence) => ({ id: evidence.id, name: evidence.name, description: evidence.description, url: evidence.url })),
     evidenceFiles: reportEvidenceFileSnapshot(source.evidenceFiles),
   }

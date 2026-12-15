@@ -4,6 +4,7 @@ export const auditPlanStatusLabels: Record<AuditPlanStatus, string> = {
   DRAFT: 'Borrador',
   READY: 'Listo para aprobación',
   APPROVED: 'Aprobado',
+  FINALIZADO: 'Finalizado',
   CANCELLED: 'Cancelado',
 }
 

@@ -35,6 +35,7 @@ import { registerAuditProgramProcessPriorityRoutes } from './audit-program-proce
 import { registerAuditorRoutes } from './auditor.service.js'
 import { registerAuditTeamRoutes } from './audit-team.service.js'
 import { registerAuditPlanRoutes } from './audit-plan.service.js'
+import { evaluateAuditPlanCompletion, type AuditPlanCompletionActor, type AuditPlanCompletionSummary } from './audit-plan-completion.service.js'
 import { registerAuditReportRoutes } from './audit-report.service.js'
 import { auditReportSourceFingerprint } from './audit-report.service.js'
 import { auditImmediateCorrectionInclude, auditImmediateCorrectionStatusNames, auditImmediateCorrectionView, canTransitionAuditImmediateCorrection, type AuditImmediateCorrectionWithInclude } from './audit-immediate-correction.service.js'
@@ -6019,6 +6020,8 @@ response.json({
     }
     const audit = await tx.audit.findUnique({ where: { id: auditId }, include: auditInclude })
     if (!audit || isTerminalAuditStatus(audit.status) || audit.storageDeletionRequestedAt) return null
+    const plan = tx.auditPlan ? await tx.auditPlan.findUnique({ where: { auditId }, select: { status: true } }) : null
+    if (plan?.status === 'FINALIZADO') return null
     return audit
   }
 
@@ -6031,6 +6034,8 @@ response.json({
     if (typeof tx.$queryRaw === 'function') await tx.$queryRaw`SELECT "id" FROM "Audit" WHERE "id" = ${auditId} FOR UPDATE`
     const audit = await tx.audit.findUnique({ where: { id: auditId }, include: auditInclude })
     if (!audit || audit.status === AuditStatus.CANCELLED || audit.storageDeletionRequestedAt) return null
+    const plan = tx.auditPlan ? await tx.auditPlan.findUnique({ where: { auditId }, select: { status: true } }) : null
+    if (plan?.status === 'FINALIZADO') return null
     if (!isTerminalAuditStatus(audit.status)) return audit
     const followUp = await tx.auditFollowUp.findUnique({ where: { auditId }, select: { id: true, status: true } })
     if (!followUp || !isActiveAuditFollowUpStatus(followUp.status)) return null
@@ -6807,6 +6812,7 @@ response.json({
         changes,
         metadata: { previousStatus: existing.status, newStatus: parsed.data.status },
       })
+      await evaluateAuditPlanCompletion(tx, existing.id, actor as AuditPlanCompletionActor)
       return { audit: updated }
     })
     if (!result) {
@@ -7217,7 +7223,7 @@ response.json({
       | { conflict: true }
       | { blocked: 'NON_CONFORMITY_FINDING_REQUIRED' }
       | { blocked: 'STRUCTURED_EFFICACY_REQUIRED' }
-      | { finding: AuditFindingWithInclude }
+      | { finding: AuditFindingWithInclude; completion: AuditPlanCompletionSummary | null }
     const result = await db.$transaction(async (tx): Promise<FindingUpdateResult> => {
       const locked = await lockAuditForWrite(tx, audit.id)
       if (!locked) return null
@@ -7253,7 +7259,8 @@ response.json({
         changes,
         metadata: { findingId: updated.id },
       })
-      return { finding: updated }
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, actor as AuditPlanCompletionActor)
+      return { finding: updated, completion: completion?.summary ?? null }
     })
     if (!result) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -7271,7 +7278,7 @@ response.json({
       response.status(409).json({ error: 'The last valid nonconformity finding for a NON_CONFORM checklist item cannot be unlinked or retyped', reason: result.blocked })
       return
     }
-    response.json({ finding: auditFindingView(result.finding) })
+    response.json({ finding: auditFindingView(result.finding), completion: result.completion })
   })
   app.patch('/api/processes/:processId/audits/:auditId/findings/:findingId', authMiddleware, userWriteGuard, updateAuditFindingHandler)
   app.patch('/api/audits/:auditId/findings/:findingId', authMiddleware, userWriteGuard, withAuditProcessParam(updateAuditFindingHandler))
@@ -7400,6 +7407,7 @@ response.json({
         changes,
         metadata: { findingId: updated.id, previousStatus: existing.status, newStatus: parsed.data.status },
       })
+      await evaluateAuditPlanCompletion(tx, audit.id, actor)
       return { finding: updated }
     })
     if (!result) {
@@ -7507,6 +7515,7 @@ response.json({
         actor,
         metadata: { findingId: existing.id },
       })
+      await evaluateAuditPlanCompletion(tx, audit.id, actor)
       return true
     })
     if (!deleted) {
@@ -10825,8 +10834,9 @@ response.json({
         changes,
          metadata: { findingId: existing.findingId, actionId: updated.id },
        })
-       await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
-       return await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated
+        await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
+        await evaluateAuditPlanCompletion(tx, audit.id, actor)
+        return await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated
     })
     if (!action) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -10875,7 +10885,7 @@ response.json({
     if (parsed.data.status === AuditCorrectiveActionStatus.COMPLETED) data.completedAt = new Date()
     if (parsed.data.status === AuditCorrectiveActionStatus.CANCELLED || parsed.data.status === AuditCorrectiveActionStatus.OPEN) data.completedAt = null
     const actor = auditActorOf(request)
-    type ActionStatusChangeResult = null | { conflict: true } | { invalid: string } | { action: AuditActionWithInclude }
+    type ActionStatusChangeResult = null | { conflict: true } | { invalid: string } | { action: AuditActionWithInclude; completion: AuditPlanCompletionSummary | null }
     const action = await db.$transaction(async (tx): Promise<ActionStatusChangeResult> => {
       const locked = isTerminalAuditStatus(audit.status)
         ? await lockAuditForFollowUpWrite(tx, audit.id, existing.findingId)
@@ -10912,8 +10922,9 @@ response.json({
         changes,
         metadata: { findingId: lockedAction.findingId, actionId: updated.id, previousStatus: lockedAction.status, newStatus: parsed.data.status },
       })
-       await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
-      return { action: await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated }
+      await syncCorrectiveActionTicket(tx, updated, actor!, audit.process.companyId)
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, actor as AuditPlanCompletionActor)
+      return { action: await tx.auditCorrectiveAction.findUnique({ where: { id: updated.id }, include: auditActionInclude }) ?? updated, completion: completion?.summary ?? null }
     })
     if (!action) {
       response.status(409).json({ error: 'This audit is closed; no further changes are allowed' })
@@ -10927,7 +10938,7 @@ response.json({
       response.status(409).json({ error: action.invalid, reason: 'ACTION_COMPLETION_REQUIREMENTS' })
       return
     }
-    response.json({ action: auditActionView(action.action) })
+    response.json({ action: auditActionView(action.action), completion: action.completion })
   })
   app.post('/api/audits/:auditId/actions/:actionId/status', authMiddleware, userWriteGuard, withAuditProcessParam(changeAuditActionStatusHandler))
   app.post('/api/processes/:processId/audits/:auditId/actions/:actionId/status', authMiddleware, userWriteGuard, changeAuditActionStatusHandler)
@@ -11367,12 +11378,13 @@ response.json({
         await tx.auditFinding.update({ where: { id: locked.findingId }, data: { efficacyVerification: legacyText } })
       }
        await auditEventWrite(tx, { auditId: audit.id, eventType: parsed.data.status === AuditEfficacyEvaluationStatus.COMPLETED ? AuditEventType.EFFICACY_EVALUATION_COMPLETED : parsed.data.status === AuditEfficacyEvaluationStatus.CANCELLED ? AuditEventType.EFFICACY_EVALUATION_CANCELLED : AuditEventType.EFFICACY_EVALUATION_STARTED, summary: parsed.data.status === AuditEfficacyEvaluationStatus.COMPLETED ? `Evaluación de eficacia finalizada` : parsed.data.status === AuditEfficacyEvaluationStatus.CANCELLED ? `Evaluación de eficacia cancelada` : `Evaluación de eficacia iniciada`, actor, changes: [{ field: 'status', label: 'Estado de evaluación', previousValue: locked.status, newValue: updated.status }, ...(parsed.data.status === AuditEfficacyEvaluationStatus.COMPLETED ? [{ field: 'outcome', label: 'Dictamen de eficacia', previousValue: locked.outcome, newValue: updated.outcome }, { field: 'conclusion', label: 'Conclusión técnica', previousValue: locked.conclusion, newValue: updated.conclusion }] : []), ...(cancellationObservation ? [{ field: 'justification', label: 'Justificación de cancelación', previousValue: null, newValue: parsed.data.justification!.trim() }] : [])], metadata: { findingId: locked.findingId, actionId: locked.actionId, evaluationId: locked.id, outcome: updated.outcome, recurrenceDetected: updated.recurrenceDetected, ...(cancellationObservation ? { cancellationJustification: parsed.data.justification!.trim() } : {}) } })
-      return { evaluation: updated } as const
+      const completion = await evaluateAuditPlanCompletion(tx, audit.id, actor as AuditPlanCompletionActor)
+      return { evaluation: updated, completion: completion?.summary ?? null } as const
     })
     if (!result) { response.status(409).json({ error: 'The audit was closed before the efficacy transition was applied' }); return }
     if ('conflict' in result) { response.status(409).json({ error: 'The efficacy evaluation changed before this transition was applied; reload and try again' }); return }
     if ('invalid' in result) { response.status(409).json({ error: result.invalid, reason: 'EFFICACY_COMPLETION_REQUIREMENTS' }); return }
-    response.json({ evaluation: auditEfficacyEvaluationView(result.evaluation) })
+    response.json({ evaluation: auditEfficacyEvaluationView(result.evaluation), completion: result.completion })
   })
 
   const linkEfficacyEvidenceHandler = asyncHandler(async (request, response) => {
@@ -11561,6 +11573,7 @@ response.json({
         changes: [{ field: 'title', label: 'Título', previousValue: existing.title, newValue: null }],
         metadata: { findingId: existing.findingId, actionId: existing.id },
       })
+      await evaluateAuditPlanCompletion(tx, audit.id, actor)
       return true
     })
     if (!deleted) {
