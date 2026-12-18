@@ -76,10 +76,13 @@ export const checklistResultLabels: Record<AuditChecklistResult, string> = {
   PENDING: 'Pendiente',
   CONFORM: 'Conforme',
   NON_CONFORM: 'No conforme',
+  OPPORTUNITY: 'Oportunidad de mejora',
+  OBSERVATION: 'Observación',
   NOT_APPLICABLE: 'No aplica',
 }
 
-export const checklistResults: AuditChecklistResult[] = ['PENDING', 'CONFORM', 'NON_CONFORM', 'NOT_APPLICABLE']
+export const checklistResults: AuditChecklistResult[] = ['PENDING', 'CONFORM', 'NON_CONFORM', 'OPPORTUNITY', 'OBSERVATION', 'NOT_APPLICABLE']
+export const checklistEvaluationResults: Exclude<AuditChecklistResult, 'PENDING' | 'NOT_APPLICABLE'>[] = ['NON_CONFORM', 'CONFORM', 'OPPORTUNITY', 'OBSERVATION']
 
 export const actionStatusLabels: Record<AuditCorrectiveActionStatus, string> = {
   OPEN: 'Abierta',
@@ -415,21 +418,6 @@ export const checklistCriteriaFromAIProposal = (proposal: Pick<AuditChecklistAIP
 export const mergeAuditChecklistActivityItemIds = (existingIds: string[], createdIds: string[]): string[] => [...new Set([...existingIds, ...createdIds])]
 
 export const mergeAuditFindingActivityIds = (existingIds: string[], findingId: string): string[] => [...new Set([...existingIds, findingId])]
-
-export const mergeAuditEvidenceActivityIds = (existingIds: string[], evidenceId: string): string[] => [...new Set([...existingIds, evidenceId])]
-
-export const auditEvidenceActivityLinkRequest = (kind: 'url' | 'pdf', existingIds: string[], evidenceId: string) => ({
-  endpoint: kind === 'url' ? 'evidences' : 'evidence-files',
-  field: kind === 'url' ? 'evidenceIds' : 'evidenceFileIds',
-  ids: mergeAuditEvidenceActivityIds(existingIds, evidenceId),
-})
-
-export const auditEvidenceActivityLinkErrorMessage = (status: number, reason: string | undefined, serverMessage: string, fallback: string): string => {
-  if (reason === 'EVIDENCE_LINKED_TO_ACTIVITY') return 'Esta evidencia no puede eliminarse porque está vinculada o tiene vínculos históricos con actividades de auditoría.'
-  if (reason === 'EVIDENCE_FILE_LINKED_TO_ACTIVITY') return 'Este archivo no puede eliminarse porque está vinculado o tiene vínculos históricos con actividades de auditoría.'
-  if (status === 409) return 'La evidencia oficial permanece guardada, pero la actividad ya no permite nuevos vínculos. Puedes reintentar la asociación si vuelve a estar disponible.'
-  return serverMessage || fallback
-}
 
 export const auditFindingActivityLinkErrorMessage = (status: number, reason: string | undefined, serverMessage: string, fallback: string): string => {
   if (reason === 'FINDING_LINKED_TO_ACTIVITY') return 'El hallazgo ya está vinculado a una actividad; no se modificaron los vínculos existentes.'

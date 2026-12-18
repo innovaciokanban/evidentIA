@@ -21,6 +21,7 @@ const wrap = (value: string, width = 92): string[] => {
 
 const dateLabel = (value: string | null): string => value ? new Date(value).toLocaleDateString('es-CO') : 'Sin fecha'
 const valueLabel = (value: string | null | undefined): string => value?.trim() ? value : 'Sin información'
+const checklistResultLabels: Record<string, string> = { PENDING: 'Pendiente', CONFORM: 'Conforme', NON_CONFORM: 'No conforme', OPPORTUNITY: 'Oportunidad de mejora', OBSERVATION: 'Observación', NOT_APPLICABLE: 'No aplica' }
 
 type PdfPage = { content: string }
 
@@ -73,14 +74,42 @@ export const generateAuditReportPdf = (snapshot: AuditReportSnapshot, version: n
   text(`Procedimientos: ${official.procedures.map((item) => `${item.code} · ${item.name}`).join('; ') || 'Ninguno'}`)
   if (official.plan) {
     text(`Metodologia: ${valueLabel(official.plan.methodology)} | Estado: ${valueLabel(official.plan.status)}`)
-    for (const activity of official.plan.activities) text(`Actividad: ${activity.title} · ${activity.status} · ${dateLabel(activity.scheduledStart)} - ${dateLabel(activity.scheduledEnd)}`)
+    for (const activity of official.plan.activities) {
+      const title = 'title' in activity ? activity.title : [activity.typeLabel, activity.description].filter(Boolean).join(' · ')
+      text(`Actividad: ${title || 'Actividad de agenda'} · ${activity.status} · ${dateLabel(activity.scheduledStart)} - ${dateLabel(activity.scheduledEnd)}`, 10, true)
+      text(`Proceso auditado: ${activity.process ? `${activity.process.code ?? 'Sin codigo'} · ${activity.process.name}` : 'Actividad general'}`)
+      const items = activity.checklistItems ?? []
+      if (items.length === 0) text('Preguntas vinculadas: ninguna. No se genera una calificacion artificial.')
+      for (const item of items) {
+        text(`Pregunta: ${item.description}`, 9, true)
+        paragraph('Criterio', item.criteria)
+        text(`Calificacion: ${checklistResultLabels[item.result] ?? item.result}`)
+        paragraph('Observaciones de ejecucion', item.observations)
+      }
+    }
   } else text('No hay plan de auditoria registrado.')
 
   heading('Resultados del checklist')
-  text(`Evaluados: ${official.results.checklistEvaluated}/${official.results.checklistTotal} | Conformes: ${official.results.conform} | No conformes: ${official.results.nonConform}`)
+  const checklistItems = official.checklists.flatMap((checklist) => checklist.items)
+  const countResult = (result: string) => checklistItems.filter((item) => item.result === result).length
+  const conform = official.results.conform ?? countResult('CONFORM')
+  const nonConform = official.results.nonConform ?? countResult('NON_CONFORM')
+  const opportunity = official.results.opportunity ?? countResult('OPPORTUNITY')
+  const observation = official.results.observation ?? countResult('OBSERVATION')
+  const notApplicable = official.results.checklistNotApplicable ?? countResult('NOT_APPLICABLE')
+  const scored = official.results.checklistScored ?? conform + nonConform + opportunity + observation
+  const progressPercent = official.results.evaluationProgressPercent ?? (official.results.checklistTotal > 0 ? Math.round((official.results.checklistEvaluated / official.results.checklistTotal) * 100) : 0)
+  const conformityPercent = official.results.conformityPercent ?? (scored > 0 ? Math.round((conform / scored) * 100) : 0)
+  text(`Avance de evaluacion: ${progressPercent}% (${official.results.checklistEvaluated}/${official.results.checklistTotal})`)
+  text(`Porcentaje de conformidad: ${conformityPercent}% = Conformes / respuestas calificables (${scored}). No aplica excluido.`)
+  text(`Conformes: ${conform} | No conformes: ${nonConform} | Oportunidad de mejora: ${opportunity} | Observacion: ${observation} | No aplica: ${notApplicable}`)
   for (const checklist of official.checklists) {
     text(checklist.name, 10, true)
-    for (const item of checklist.items) text(`${item.result} · ${item.description}`)
+    for (const item of checklist.items) {
+      text(`${checklistResultLabels[item.result] ?? item.result} · ${item.description}`)
+      text(`Criterio: ${valueLabel(item.criteria)}`)
+      text(`Observaciones de ejecucion: ${valueLabel(item.observations)}`)
+    }
   }
 
   heading('Hallazgos, evidencias y tratamiento')

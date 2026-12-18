@@ -770,7 +770,7 @@ export type AuditKind = 'Interna' | 'Externa' | 'Mixta'
 export type AuditFindingType = 'NONCONFORMITY' | 'OBSERVATION' | 'OPPORTUNITY'
 export type AuditFindingSeverity = 'CRITICAL' | 'MAJOR' | 'MINOR'
 export type AuditFindingStatus = 'OPEN' | 'IN_PROGRESS' | 'RESOLVED' | 'VERIFIED'
-export type AuditChecklistResult = 'PENDING' | 'CONFORM' | 'NON_CONFORM' | 'NOT_APPLICABLE'
+export type AuditChecklistResult = 'PENDING' | 'CONFORM' | 'NON_CONFORM' | 'OPPORTUNITY' | 'OBSERVATION' | 'NOT_APPLICABLE'
 export type AuditCorrectiveActionStatus = 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
 export type AuditCorrectiveActionPriority = 'LOW' | 'MEDIUM' | 'HIGH' | 'CRITICAL'
 export type AuditImmediateCorrectionStatus = 'OPEN' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
@@ -1249,9 +1249,9 @@ export type AuditReportSnapshot = {
     team: Array<{ id: string; auditorId: string; name: string; role: string; isActive: boolean; independenceStatus: string; independenceDeclaration: string | null; conflictDescription: string | null; mitigationMeasures: string | null }>
     processes: Array<{ id: string; code: string | null; name: string }>
     procedures: Array<{ id: string; code: string; name: string }>
-    plan: { methodology: string | null; samplingMethod: string | null; resources: string | null; status: string | null; activities: Array<{ id: string; title: string; type: string; status: string; scheduledStart: string; scheduledEnd: string; executionResult: string | null; executionObservations: string | null }> } | null
+     plan: { methodology: string | null; samplingMethod: string | null; resources: string | null; status: string | null; activities: Array<({ title: string } | { typeLabel: string; description: string | null }) & { id: string; type: string; status: string; scheduledStart: string; scheduledEnd: string; executionResult: string | null; executionObservations: string | null; process?: { id: string; code: string | null; name: string } | null; checklistItems?: Array<{ id: string; description: string; criteria: string; result: string; observations: string | null; required: boolean }> }> } | null
     checklists: Array<{ id: string; name: string; items: Array<{ id: string; description: string; criteria: string; result: string; observations: string | null; required: boolean }> }>
-    results: { checklistTotal: number; checklistEvaluated: number; conform: number; nonConform: number; findingsTotal: number; findingsOpen: number; ticketTotal?: number; ticketsOpen?: number }
+     results: { checklistTotal: number; checklistEvaluated: number; conform: number; nonConform: number; opportunity?: number; observation?: number; checklistNotApplicable?: number; checklistScored?: number; evaluationProgressPercent?: number; conformityPercent?: number; findingsTotal: number; findingsOpen: number; ticketTotal?: number; ticketsOpen?: number }
     findings: Array<{
       id: string
       title: string
@@ -1457,7 +1457,7 @@ export type AuditPlanActivityExecution = {
   startedBy: AuditPlanPerson | null
   completedBy: AuditPlanPerson | null
 }
-export type AuditPlanActivityChecklistItem = Pick<AuditChecklistItem, 'id' | 'checklistId' | 'description' | 'result'>
+export type AuditPlanActivityChecklistItem = Pick<AuditChecklistItem, 'id' | 'checklistId' | 'description' | 'criteria' | 'result' | 'observations' | 'required' | 'position'>
 export type AuditPlanActivityEvidence = Pick<AuditEvidence, 'id' | 'auditId' | 'findingId' | 'name' | 'description' | 'url'>
 export type AuditPlanActivityEvidenceFile = Pick<AuditEvidenceFile, 'id' | 'auditId' | 'findingId' | 'actionId' | 'itemId' | 'filename' | 'mimeType' | 'size' | 'storageProvider' | 'storageState'>
 export type AuditPlanActivityFinding = Pick<AuditFinding, 'id' | 'auditId' | 'title' | 'type' | 'severity' | 'status'>
@@ -1472,7 +1472,6 @@ export type AuditPlanActivity = {
   auditPlanId: string
   position: number
   type: AuditPlanActivityType
-  title: string
   description: string | null
   scheduledStart: string
   scheduledEnd: string

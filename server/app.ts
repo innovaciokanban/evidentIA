@@ -38,6 +38,7 @@ import { registerAuditPlanRoutes } from './audit-plan.service.js'
 import { evaluateAuditPlanCompletion, type AuditPlanCompletionActor, type AuditPlanCompletionSummary } from './audit-plan-completion.service.js'
 import { registerAuditReportRoutes } from './audit-report.service.js'
 import { auditReportSourceFingerprint } from './audit-report.service.js'
+import { auditPlanActivityTypeLabels } from './audit-plan-activity-labels.js'
 import { auditImmediateCorrectionInclude, auditImmediateCorrectionStatusNames, auditImmediateCorrectionView, canTransitionAuditImmediateCorrection, type AuditImmediateCorrectionWithInclude } from './audit-immediate-correction.service.js'
 import { auditRootCauseAnalysisInclude, auditRootCauseAnalysisView, auditRootCauseFiveWhyStepView, auditRootCauseInclude, auditRootCauseView, canTransitionAuditRootCause, canTransitionAuditRootCauseAnalysis, type AuditRootCauseAnalysisWithInclude } from './audit-root-cause.service.js'
 import { auditCorrectiveActionCauseInclude, auditCorrectiveActionCauseView, auditRootCauseEligibilityInclude, auditRootCauseEligibleView, type AuditCorrectiveActionCauseWithInclude } from './audit-corrective-action-cause.service.js'
@@ -2370,6 +2371,7 @@ const auditRelationsView = (audit: AuditWithRelations) => ({
 const auditDetailInclude = {
   ...auditInclude,
   ...auditRelationsInclude,
+  auditProgram: { select: { code: true, companyId: true } },
   findings: {
     orderBy: { createdAt: 'asc' as const },
     include: {
@@ -2384,6 +2386,7 @@ type AuditWithDetail = Prisma.AuditGetPayload<{ include: typeof auditDetailInclu
 
 const auditDetailView = (audit: AuditWithDetail) => ({
   ...auditView(audit as unknown as AuditWithInclude),
+  auditProgramCode: audit.auditProgram && audit.auditProgram.companyId === audit.process.companyId ? audit.auditProgram.code : null,
   ...auditRelationsView(audit as unknown as AuditWithRelations),
   findings: audit.findings.map((finding) => ({
     ...auditFindingView(finding),
@@ -6085,7 +6088,6 @@ response.json({
           select: {
             id: true,
             type: true,
-            title: true,
             description: true,
             notes: true,
             status: true,
@@ -6116,7 +6118,7 @@ response.json({
       context: {
         id: activity.id,
         type: activity.type,
-        title: activity.title,
+        typeLabel: auditPlanActivityTypeLabels[activity.type],
         description: activity.description,
         process: activity.process
           ? {
@@ -6269,7 +6271,6 @@ response.json({
     if (activity) {
       context.activity = {
         ...activity,
-        title: clip(activity.title, 240),
         description: activity.description ? clip(activity.description, 1600) : null,
         process: activity.process
           ? {
@@ -6386,8 +6387,8 @@ response.json({
       },
     })
     if (!report || report.status !== 'APPROVED' || !report.approvedVersion || report.approvedVersion.pdfEvidenceFile?.storageState !== 'READY') return { reason: 'REPORT_PENDING' as const }
-    const currentFingerprint = await auditReportSourceFingerprint(client, auditId)
     const snapshot = report.approvedVersion.snapshot
+    const currentFingerprint = await auditReportSourceFingerprint(client, auditId, snapshot)
     const sourceFingerprint = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) && 'sourceFingerprint' in snapshot && typeof snapshot.sourceFingerprint === 'string' ? snapshot.sourceFingerprint : null
     if (!sourceFingerprint || sourceFingerprint !== currentFingerprint) return { reason: 'REPORT_STALE' as const }
     return null
@@ -7040,6 +7041,20 @@ response.json({
     if (!links.ok) {
       response.status(links.status).json({ error: links.error })
       return
+    }
+    if (parsed.data.itemId) {
+      const checklistItem = await db.auditChecklistItem.findFirst({
+        where: { id: parsed.data.itemId, checklist: { auditId: existing.id } },
+        select: { result: true },
+      })
+      if (!checklistItem || checklistItem.result !== AuditChecklistResult.NON_CONFORM) {
+        response.status(409).json({ error: 'A finding from a checklist question requires a NON_CONFORM result', reason: 'CHECKLIST_ITEM_MUST_BE_NON_CONFORM' })
+        return
+      }
+      if (parsed.data.type !== 'NONCONFORMITY') {
+        response.status(409).json({ error: 'A finding from a checklist question must be a NONCONFORMITY', reason: 'CHECKLIST_FINDING_TYPE_REQUIRED' })
+        return
+      }
     }
     const actor = auditActorOf(request)
     const findingResult = await db.$transaction(async (tx) => {
@@ -8488,7 +8503,7 @@ response.json({
     type ChecklistItemUpdateResult =
       | null
       | { conflict: true }
-      | { blocked: 'NON_CONFORMITY_FINDING_REQUIRED' | 'FINDING_REVIEW_REQUIRED' }
+       | { blocked: 'NON_CONFORMITY_FINDING_REQUIRED' | 'FINDING_REVIEW_REQUIRED' }
       | { item: AuditChecklistItemRow }
     const result = await db.$transaction(async (tx): Promise<ChecklistItemUpdateResult> => {
       const locked = await lockAuditForWrite(tx, audit.id)
@@ -8499,16 +8514,15 @@ response.json({
       if (!lockedItem) return { conflict: true }
       const nextResult = parsed.data.result ?? lockedItem.result
       const resultChanged = parsed.data.result !== undefined && parsed.data.result !== lockedItem.result
-      const linkedFinding = await tx.auditFinding.findFirst({
-        where: { auditId: audit.id, itemId: lockedItem.id, type: 'NONCONFORMITY' },
-        select: { id: true },
-      })
-      if (nextResult === AuditChecklistResult.NON_CONFORM && !linkedFinding) {
-        return { blocked: 'NON_CONFORMITY_FINDING_REQUIRED' }
-      }
-      if (lockedItem.result === AuditChecklistResult.NON_CONFORM && (nextResult === AuditChecklistResult.CONFORM || nextResult === AuditChecklistResult.NOT_APPLICABLE)) {
-        if (!linkedFinding) return { blocked: 'NON_CONFORMITY_FINDING_REQUIRED' }
-        if (parsed.data.findingReviewConfirmed !== true) return { blocked: 'FINDING_REVIEW_REQUIRED' }
+       if (lockedItem.result === AuditChecklistResult.NON_CONFORM && nextResult !== AuditChecklistResult.NON_CONFORM) {
+         const linkedFindings = await tx.auditFinding.findMany({
+           where: { auditId: audit.id, itemId: lockedItem.id },
+           select: { status: true },
+         })
+         if (linkedFindings.some((finding) => finding.status !== AuditFindingStatus.RESOLVED && finding.status !== AuditFindingStatus.VERIFIED)) {
+           return { blocked: 'FINDING_REVIEW_REQUIRED' }
+         }
+         if (linkedFindings.length > 0 && parsed.data.findingReviewConfirmed !== true) return { blocked: 'FINDING_REVIEW_REQUIRED' }
       }
       const data: Prisma.AuditChecklistItemUncheckedUpdateInput = {}
       const changes: RiskAuditChange[] = []
@@ -8523,7 +8537,7 @@ response.json({
       if (parsed.data.result !== undefined && parsed.data.result !== lockedItem.result) {
         data.result = parsed.data.result
         changes.push({ field: 'result', label: 'Resultado', previousValue: lockedItem.result, newValue: parsed.data.result })
-        if (lockedItem.result === AuditChecklistResult.NON_CONFORM && (parsed.data.result === AuditChecklistResult.CONFORM || parsed.data.result === AuditChecklistResult.NOT_APPLICABLE)) {
+         if (lockedItem.result === AuditChecklistResult.NON_CONFORM && parsed.data.result !== AuditChecklistResult.NON_CONFORM) {
           changes.push({ field: 'findingReview', label: 'Revisión del hallazgo asociado', previousValue: 'Pendiente', newValue: 'Confirmada' })
         }
       }

@@ -9,7 +9,6 @@ const noop = () => {}
 
 const draft: AuditPlanActivityDraft = {
   type: 'INTERVIEW',
-  title: 'Entrevista de proceso',
   description: '',
   scheduledStart: '2026-11-21T09:00',
   scheduledEnd: '2026-11-21T10:00',
@@ -39,6 +38,7 @@ describe('AuditPlanActivityAssignment frontend', () => {
   it('renders active team members as selectable activity auditors', () => {
     const markup = renderToStaticMarkup(<ActivityEditorWithAuditors draft={draft} users={[]} processes={[]} members={[member]} saving={false} error="" editing={false} onChange={noop} onSubmit={noop} onClose={noop} />)
     expect(markup).toContain('Auditores de la actividad')
+    expect(markup).not.toContain('Título')
     expect(markup).toContain('Ana Auditora')
     expect(markup).toContain('Responsable operativo')
     expect(markup).toContain('checked')
@@ -54,6 +54,7 @@ describe('AuditPlanActivityAssignment frontend', () => {
   it('offers custom process and modality fields in both editor states', () => {
     const markup = renderToStaticMarkup(<ActivityEditorWithAuditors draft={{ ...draft, processId: '__OTHER__', locationMode: 'OTHER' }} users={[]} processes={[{ id: 'process-1', name: 'Compras', code: 'COM-01', companyId: 'company-1' } as Process]} members={[]} saving={false} error="" editing onChange={noop} onSubmit={noop} onClose={noop} />)
     expect(markup).toContain('Actividad general')
+    expect(markup).not.toContain('Título')
     expect(markup).toContain('Compras')
     expect(markup).toContain('>Otro</option>')
     expect(markup).toContain('Presencial')
@@ -68,8 +69,7 @@ describe('AuditPlanActivityAssignment frontend', () => {
     const activity = {
       id: 'activity-1',
       type: 'INTERVIEW',
-      title: 'Entrevista de proceso',
-      description: null,
+      description: 'Revisar compras',
       scheduledStart: '2026-11-21T09:00:00.000Z',
       scheduledEnd: '2026-11-21T10:00:00.000Z',
       location: null,

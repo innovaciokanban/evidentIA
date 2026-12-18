@@ -497,14 +497,11 @@ export function RootCauseAnalysisPanel({ auditId, finding, users, canWrite, onCh
           <label className="root-cause-field-wide">Descripción del problema<textarea value={analysisDraft.problemDescription} onChange={(event) => setAnalysisDraft((current) => ({ ...current, problemDescription: event.target.value }))} minLength={1} maxLength={5000} rows={4} required autoFocus /></label>
           <label>Responsable<select value={analysisDraft.responsibleId} onChange={(event) => setAnalysisDraft((current) => ({ ...current, responsibleId: event.target.value }))}><option value="">Sin asignar</option>{availableUsers.map((user) => <option value={user.id} key={user.id}>{userOptionLabel(user)}</option>)}</select></label>
           <label>Metodología<select value={analysisDraft.methodology} onChange={(event) => setAnalysisDraft((current) => ({ ...current, methodology: event.target.value as RootCauseAnalysisDraft['methodology'] }))} disabled={methodologyLocked}><option value="MANUAL">Manual</option><option value="FIVE_WHYS">5 porqués</option><option value="ISHIKAWA">Ishikawa</option></select>{methodologyLocked && <small className="root-cause-field-note">No puedes cambiar la metodología mientras existan pasos de 5 porqués.</small>}</label>
-          <div className="root-cause-method-preview root-cause-field-wide"><strong>{rootCauseMethodLabels[analysisDraft.methodology]}</strong><span>{rootCauseMethodDescriptions[analysisDraft.methodology]}</span></div>
-          <div className="procedure-form-actions root-cause-field-wide"><button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar análisis'}</button><button type="button" className="button secondary" onClick={() => setAnalysisEditor(null)} disabled={busy}>Cancelar</button></div>
+           <div className="procedure-form-actions root-cause-field-wide"><button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar análisis'}</button><button type="button" className="button secondary" onClick={() => setAnalysisEditor(null)} disabled={busy}>Cancelar</button></div>
         </form>
       )}
-      {loading ? <div className="inline-loading"><span className="loader" />Cargando análisis de causa raíz...</div> : analyses.length === 0 ? (
-         <div className="finding-dossier-empty"><strong>No hay análisis de causa raíz registrados.</strong><span>Elige una metodología para documentar por qué ocurrió el hallazgo.</span>{!readonly && <button type="button" className="button secondary small-button" onClick={openCreateAnalysis}>Crear primer análisis</button>}</div>
-      ) : (
-        <div className="root-cause-analysis-list">
+        {loading ? <div className="inline-loading"><span className="loader" />Cargando análisis de causa raíz...</div> : analyses.length > 0 && (
+         <div className="root-cause-analysis-list">
           {analyses.map((analysis, index) => {
             const expanded = expandedIds.has(analysis.id)
             const requirements = analysis.status === 'DRAFT' ? rootCauseAnalysisRequirements(analysis) : []

@@ -39,7 +39,12 @@ export function ChecklistItemModal({ itemFor, itemDraft, itemError, busy, linkPe
         </label>
         <div className="form-grid checklist-item-context-fields">
           <label>Fuente documental <span className="field-optional">Opcional</span>
-            <input value={itemDraft.source} onChange={(event) => updateDraft({ source: event.target.value })} placeholder="Manual, procedimiento o registro" maxLength={240} disabled={linkPending} />
+            <select value={itemDraft.source} onChange={(event) => updateDraft({ source: event.target.value })} disabled={linkPending}>
+              <option value="">Selecciona una fuente documental</option>
+              {itemDraft.source.trim() && !['Física', 'Digital'].includes(itemDraft.source.trim()) && <option value={itemDraft.source}>{itemDraft.source}</option>}
+              <option value="Física">Física</option>
+              <option value="Digital">Digital</option>
+            </select>
           </label>
           <label>Dimensión <span className="field-optional">Opcional</span>
             <select value={itemDraft.dimension} onChange={(event) => updateDraft({ dimension: event.target.value as AuditChecklistAIDimension | '' })} disabled={linkPending}>

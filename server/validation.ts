@@ -369,7 +369,9 @@ export const auditFindingStatusSchema = z.enum(['OPEN', 'IN_PROGRESS', 'RESOLVED
 // obligatorio; en el modelo sigue siendo String para no romper auditorías legadas con otros textos
 // (al editarlas la API exige elegir uno de estos tres valores).
 export const auditKindSchema = z.enum(['Interna', 'Externa', 'Mixta'])
-export const auditChecklistResultSchema = z.enum(['PENDING', 'CONFORM', 'NON_CONFORM', 'NOT_APPLICABLE'])
+// NOT_APPLICABLE remains readable for historical records; new evaluations use the four
+// operational outcomes exposed by the checklist UI.
+export const auditChecklistResultSchema = z.enum(['PENDING', 'CONFORM', 'NON_CONFORM', 'OPPORTUNITY', 'OBSERVATION', 'NOT_APPLICABLE'])
 export const auditCorrectiveActionStatusSchema = z.enum(['OPEN', 'IN_PROGRESS', 'COMPLETED', 'CANCELLED'])
 export const auditCorrectiveActionPrioritySchema = z.enum(['LOW', 'MEDIUM', 'HIGH', 'CRITICAL'])
 
@@ -544,7 +546,6 @@ export const auditPlanApprovalDecisionSchema = z.object({
 const auditPlanActivityFields = {
   position: z.coerce.number().int().min(0).max(10000).optional(),
   type: auditPlanActivityTypeSchema.optional(),
-  title: auditText(200).refine((value) => value.length >= 3, 'Activity title must have at least 3 characters'),
   description: auditPlanOptionalText(5000),
   scheduledStart: z.coerce.date(),
   scheduledEnd: z.coerce.date(),
@@ -568,9 +569,9 @@ export const auditActivityExecutionStartSchema = z.object({}).strict()
 export const auditActivityExecutionUpdateSchema = z.object({
   executionResult: auditActivityResultSchema.nullable().optional(),
   executionObservations: z.string().trim().max(10000).nullable().optional(),
-}).strict().refine((value) => Object.keys(value).length > 0, 'At least one execution field is required')
+}).strict()
 export const auditActivityExecutionCompleteSchema = z.object({
-  executionResult: auditActivityResultSchema,
+  executionResult: auditActivityResultSchema.nullable().optional(),
   executionObservations: z.string().trim().max(10000).nullable().optional(),
 }).strict()
 export const auditActivityExecutionCancelSchema = z.object({

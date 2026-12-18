@@ -47,7 +47,7 @@ export type AuditChecklistAISourceType = 'PROCESS' | 'PROCEDURE' | 'SIPOC' | 'RI
 export type AuditChecklistContextActivity = {
   id: string
   type: string
-  title: string
+  typeLabel: string
   description: string | null
   process: {
     id: string
@@ -1387,7 +1387,7 @@ export class AIService {
     if (context.activity) {
       promptParts.push([
         'GENERACIÓN CONTEXTUAL DESDE UNA ACTIVIDAD DE AUDITORÍA.',
-        'Las propuestas deben responder al propósito, tipo, título y descripción de la actividad recibida.',
+        'Las propuestas deben responder al tipo y la descripción de la actividad recibida.',
         'No generes preguntas de procesos ajenos al proceso de la actividad. Si la actividad no tiene proceso asociado, prioriza su propósito y los criterios generales de la auditoría; no conviertas automáticamente una reunión de apertura o cierre en una revisión técnica del proceso principal.',
         context.activity.customProcess ? `La actividad tiene un proceso personalizado no catalogado: "${context.activity.customProcess}". Úsalo como el proceso vinculado de la actividad, sin inventar un proceso catalogado ni sustituirlo por otro.` : '',
         context.activity.requestedDimension

@@ -2104,7 +2104,6 @@ model AuditPlanActivity {
   auditPlanId           String
   position              Int                              @default(0)
   type                  AuditPlanActivityType            @default(OTHER)
-  title                 String
   description           String?
   scheduledStart        DateTime
   scheduledEnd          DateTime
@@ -2241,6 +2240,8 @@ enum AuditChecklistResult {
   PENDING
   CONFORM
   NON_CONFORM
+  OPPORTUNITY
+  OBSERVATION
   NOT_APPLICABLE
 }
 

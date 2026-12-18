@@ -2250,7 +2250,7 @@ describe('AI analysis service and API', () => {
       activity: {
         id: 'cmactivity0000000000000001',
         type: 'OPENING_MEETING',
-        title: 'Reunión de apertura',
+        typeLabel: 'Reunión de apertura',
         description: 'Alinear alcance y criterios.',
          process: null,
          customProcess: null,
@@ -2296,7 +2296,7 @@ describe('AI analysis service and API', () => {
       activity: {
         id: 'cmactivity0000000000000001',
         type: 'PROCESS_REVIEW',
-        title: 'Process review',
+        typeLabel: 'Revisión del proceso',
         description: null,
          process: null,
          customProcess: null,

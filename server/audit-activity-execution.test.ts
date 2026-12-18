@@ -30,6 +30,7 @@ type State = {
   evidenceLinks: Row[]
   evidenceFileLinks: Row[]
   findingLinks: Row[]
+  checklistResult: 'PENDING' | 'CONFORM'
   auditStatus: 'PLANNED' | 'IN_PROGRESS' | 'CLOSED' | 'CANCELLED'
   sequence: number
 }
@@ -44,7 +45,6 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     activity: {
       id: activityId,
       auditPlanId: '00000000-0000-4000-8000-000000000010',
-      title: 'Entrevista de ejecución',
       type: 'INTERVIEW',
       status: 'PLANNED',
       scheduledStart: new Date('2026-11-24T09:00:00.000Z'),
@@ -58,6 +58,7 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     member: { id: teamMemberId, auditId, companyId, auditorId: '00000000-0000-4000-8000-000000000012', role: 'LEAD', isActive: true, independenceStatus: 'MITIGATED', mitigationMeasures: 'Revisión independiente.', auditor: { id: '00000000-0000-4000-8000-000000000012', name: 'Auditor líder', email: 'lead@audit.test', type: 'INTERNAL' } },
     events: [],
     checklistLinks: [],
+    checklistResult: 'PENDING',
     evidenceLinks: [],
     evidenceFileLinks: [],
     findingLinks: [],
@@ -110,7 +111,7 @@ function makeDb(currentUser: typeof admin | typeof reader | typeof foreignAdmin,
     auditPlanActivity: { update: vi.fn(async ({ data }: { data: Row }) => { Object.assign(state.activity, data, { updatedAt: new Date() }); return state.activity }) },
     auditTeamMember: { findMany: vi.fn(async () => [state.member]) },
      auditEvent: { create: vi.fn(async ({ data }: { data: Row }) => { const eventId = `event-${state.events.length + 1}`; const event = { occurredAt: new Date(), ...data, id: eventId }; state.events.push(event); return event }) },
-    auditChecklistItem: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(checklistItemId), checklistId: 'checklist-1', description: 'Criterio', result: 'PENDING' }])) },
+     auditChecklistItem: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(checklistItemId), checklistId: 'checklist-1', description: 'Criterio', result: state.checklistResult }])) },
     auditEvidence: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(evidenceId), name: 'Evidencia', url: 'https://example.test/evidence' }])) },
     auditEvidenceFile: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(evidenceFileId), filename: 'evidence.pdf' }])) },
     auditFinding: { findMany: vi.fn(async ({ where }: { where: { id?: { in?: string[] } } }) => filterIds(where, [{ ...resource(findingId), title: 'Hallazgo' }])) },
@@ -139,7 +140,7 @@ describe('audit activity execution', () => {
     const start = await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/start`).send({})
     expect(start.status).toBe(200)
     expect(start.body.warnings[0]).toContain('mitigated')
-    expect(state.activity).toMatchObject({ status: 'IN_PROGRESS', title: 'Entrevista de ejecución', processId })
+    expect(state.activity).toMatchObject({ status: 'IN_PROGRESS', type: 'INTERVIEW', processId })
     expect(state.activity.actualStart).toBeInstanceOf(Date)
     expect((await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/start`).send({})).status).toBe(409)
 
@@ -177,7 +178,41 @@ describe('audit activity execution', () => {
     expect((await agent.put(`/api/audits/${auditId}/plan/activities/${activityId}/execution/findings`).send({ findingIds: [] })).status).toBe(409)
   })
 
-  it('requires an approved plan, valid transitions and complete dates/result', async () => {
+  it('completes an activity without checklist items or a general execution result', async () => {
+    const { db, state } = makeDb(admin)
+    const agent = await loggedIn(db, admin.email)
+    expect((await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/start`).send({})).status).toBe(200)
+
+    const complete = await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/complete`).send({})
+
+    expect(complete.status).toBe(200)
+    expect(state.activity.status).toBe('COMPLETED')
+    expect(state.activity.executionResult).toBeUndefined()
+    expect(state.events.at(-1)?.changes).not.toEqual(expect.arrayContaining([expect.objectContaining({ field: 'executionResult' })]))
+  })
+
+  it('completes an activity with evaluated required checklist items without general execution fields', async () => {
+    const { db, state } = makeDb(admin, {
+      checklistResult: 'CONFORM',
+      checklistLinks: [{ id: 'checklist-link-1', activityId, itemId: checklistItemId, isActive: true }],
+    })
+    const agent = await loggedIn(db, admin.email)
+    expect((await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/start`).send({})).status).toBe(200)
+
+    const complete = await agent.post(`/api/audits/${auditId}/plan/activities/${activityId}/execution/complete`).send({})
+
+    expect(complete.status).toBe(200)
+    expect(state.checklistResult).toBe('CONFORM')
+    expect(state.activity.status).toBe('COMPLETED')
+    expect(state.activity.executionResult).toBeUndefined()
+    expect(state.activity.executionObservations).toBeUndefined()
+    expect(state.events.at(-1)?.changes).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ field: 'executionResult' }),
+      expect.objectContaining({ field: 'executionObservations' }),
+    ]))
+  })
+
+  it('requires an approved plan, valid transitions and complete dates', async () => {
     const { db, state } = makeDb(admin)
     const agent = await loggedIn(db, admin.email)
     state.plan.status = 'READY'

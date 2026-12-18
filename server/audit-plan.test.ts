@@ -214,7 +214,7 @@ async function loggedIn(db: PrismaClient, email: string) {
 
 const activityPayload = {
   type: 'INTERVIEW',
-  title: 'Entrevista con responsable del proceso',
+  description: 'Entrevista con responsable del proceso',
   scheduledStart: '2026-11-24T09:00:00.000Z',
   scheduledEnd: '2026-11-24T10:00:00.000Z',
   responsibleId: admin.id,
@@ -248,7 +248,7 @@ describe('audit plan and agenda service', () => {
     const agent = await loggedIn(db, admin.email)
     expect((await agent.post(`/api/audits/${auditId}/plan`).send({ methodology: 'Risk-based interviews and document review.' })).status).toBe(201)
     expect((await agent.post(`/api/audits/${auditId}/plan/activities`).send(activityPayload)).status).toBe(201)
-    expect((await agent.post(`/api/audits/${auditId}/plan/activities`).send({ ...activityPayload, title: 'Actividad solapada', scheduledStart: '2026-11-24T09:30:00.000Z', scheduledEnd: '2026-11-24T10:30:00.000Z' })).status).toBe(409)
+    expect((await agent.post(`/api/audits/${auditId}/plan/activities`).send({ ...activityPayload, description: 'Actividad solapada', scheduledStart: '2026-11-24T09:30:00.000Z', scheduledEnd: '2026-11-24T10:30:00.000Z' })).status).toBe(409)
     expect((await agent.post(`/api/audits/${auditId}/plan/status`).send({ status: 'READY' })).status).toBe(409)
 
     state.team.push(teamMember(teamLeadId, { role: 'LEAD', independenceStatus: 'PENDING' }))
@@ -401,7 +401,7 @@ describe('audit plan and agenda service', () => {
     const activityId = state.activities[0].id
 
     const edited = await agent.patch(`/api/audits/${auditId}/plan/activities/${activityId}`).send({
-      title: 'Reunión de apertura actualizada',
+      description: 'Reunión de apertura actualizada',
       responsibleId: admin.id,
       processId,
     })

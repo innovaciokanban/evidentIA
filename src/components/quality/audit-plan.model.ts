@@ -8,14 +8,7 @@ export const auditPlanStatusLabels: Record<AuditPlanStatus, string> = {
   CANCELLED: 'Cancelado',
 }
 
-export const auditPlanActivityTypeLabels: Record<AuditPlanActivityType, string> = {
-  OPENING_MEETING: 'Reunión de apertura',
-  DOCUMENT_REVIEW: 'Revisión documental',
-  INTERVIEW: 'Entrevista',
-  PROCESS_REVIEW: 'Revisión del proceso',
-  CLOSING_MEETING: 'Reunión de cierre',
-  OTHER: 'Otra actividad',
-}
+export { auditPlanActivityTypeLabels } from '../../../server/audit-plan-activity-labels'
 
 export const auditPlanActivityStatusLabels: Record<AuditPlanActivityStatus, string> = {
   PLANNED: 'Planificada',
@@ -63,7 +56,6 @@ export const emptyAuditPlanDraft: AuditPlanDraft = {
 
 export type AuditPlanActivityDraft = {
   type: AuditPlanActivityType
-  title: string
   description: string
   scheduledStart: string
   scheduledEnd: string
@@ -76,6 +68,7 @@ export type AuditPlanActivityDraft = {
   otherProcess: string
   auditorIds: string[]
   notes: string
+  title?: string
 }
 
 export type AuditPlanActivityLocationMode = '' | 'PRESENCIAL' | 'VIRTUAL' | 'HYBRID' | 'OTHER'
@@ -131,7 +124,6 @@ export const serializeActivityNotes = (draft: AuditPlanActivityDraft): string | 
 
 export const emptyAuditPlanActivityDraft: AuditPlanActivityDraft = {
   type: 'OTHER',
-  title: '',
   description: '',
   scheduledStart: '',
   scheduledEnd: '',
@@ -144,6 +136,7 @@ export const emptyAuditPlanActivityDraft: AuditPlanActivityDraft = {
   otherProcess: '',
   auditorIds: [],
   notes: '',
+  title: '',
 }
 
 const pad = (value: number): string => String(value).padStart(2, '0')
@@ -159,7 +152,6 @@ export const toIsoDateTime = (value: string): string => new Date(value).toISOStr
 
 export const activityDraftFromActivity = (activity: AuditPlanActivity): AuditPlanActivityDraft => ({
   type: activity.type,
-  title: activity.title,
   description: activity.description ?? '',
   scheduledStart: toDateTimeLocal(activity.scheduledStart),
   scheduledEnd: toDateTimeLocal(activity.scheduledEnd),
@@ -173,7 +165,7 @@ export const activityDraftFromActivity = (activity: AuditPlanActivity): AuditPla
 })
 
 export const validateActivityDraft = (draft: AuditPlanActivityDraft): string => {
-  if (draft.title.trim().length < 3) return 'El título debe tener al menos 3 caracteres.'
+  if (Object.prototype.hasOwnProperty.call(draft, 'title') && !draft.title?.trim()) return 'Indica el título de la actividad.'
   if (!draft.scheduledStart || !draft.scheduledEnd) return 'Indica la fecha y hora de inicio y fin.'
   const start = new Date(draft.scheduledStart)
   const end = new Date(draft.scheduledEnd)

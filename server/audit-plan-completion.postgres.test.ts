@@ -20,7 +20,7 @@ it.skipIf(process.env.RUN_AUDIT_PLAN_POSTGRES !== '1')('commits verification, cl
     const process = await tx.process.create({ data: { companyId, name: tag, objective: tag, type: 'SUPPORT' } })
     await tx.audit.create({ data: { id: auditId, processId: process.id, title: tag, code: tag, scope: tag, criteria: tag, status: 'IN_PROGRESS' } })
     await tx.auditPlan.create({ data: { auditId, methodology: tag, status: 'APPROVED', activities: { create: {
-      title: tag, status: 'COMPLETED', executionResult: 'SATISFACTORY', scheduledStart: new Date(), scheduledEnd: new Date(),
+      description: tag, status: 'COMPLETED', executionResult: 'SATISFACTORY', scheduledStart: new Date(), scheduledEnd: new Date(),
     } } } })
     await tx.auditFinding.createMany({ data: [
       { id: findingId, auditId, title: tag, description: tag, severity: 'MINOR', type: 'NONCONFORMITY', status: 'RESOLVED', resolution: tag },

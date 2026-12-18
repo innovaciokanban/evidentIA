@@ -16,7 +16,7 @@ const proposal = {
 const props: ChecklistCheckyReviewProps = {
   context: {
     activityId: 'activity-1',
-    activityTitle: 'Revisión de proveedores',
+    activityLabel: 'Revisión de proveedores',
     activityStatus: 'IN_PROGRESS',
     processLabel: 'Otro · Gestión de proveedores externos',
     mode: 'checky',

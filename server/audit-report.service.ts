@@ -1,3 +1,4 @@
+import { auditPlanActivityTypeLabels } from './audit-plan-activity-labels.js'
 import { createHash } from 'node:crypto'
 import type { Express, Request, RequestHandler } from 'express'
 import { AuditReportStatus, AuditFollowUpStatus, AuditEventType, Prisma, PrismaClient, Role } from '@prisma/client'
@@ -36,7 +37,17 @@ const reportSourceInclude = {
   procedures: { include: { procedure: { select: { id: true, code: true, name: true } } } },
   plan: {
     include: {
-      activities: { orderBy: [{ position: 'asc' as const }, { scheduledStart: 'asc' as const }] },
+      activities: {
+        orderBy: [{ position: 'asc' as const }, { scheduledStart: 'asc' as const }],
+        include: {
+          process: { select: { id: true, code: true, name: true } },
+          checklistItemLinks: {
+            where: { isActive: true },
+            orderBy: { linkedAt: 'asc' as const },
+            include: { item: true },
+          },
+        },
+      },
     },
   },
   checklists: {
@@ -173,6 +184,15 @@ const officialFromSource = (source: ReportSource) => {
     })),
   }))
   const checklistItems = source.checklists.flatMap((checklist) => checklist.items)
+  const resultCounts = {
+    conform: checklistItems.filter((item) => item.result === 'CONFORM').length,
+    nonConform: checklistItems.filter((item) => item.result === 'NON_CONFORM').length,
+    opportunity: checklistItems.filter((item) => item.result === 'OPPORTUNITY').length,
+    observation: checklistItems.filter((item) => item.result === 'OBSERVATION').length,
+    checklistNotApplicable: checklistItems.filter((item) => item.result === 'NOT_APPLICABLE').length,
+  }
+  const checklistEvaluated = checklistItems.filter((item) => item.result !== 'PENDING').length
+  const checklistScored = resultCounts.conform + resultCounts.nonConform + resultCounts.opportunity + resultCounts.observation
   const tickets = findings.flatMap((finding) => finding.actions.flatMap((action) => action.ticket ? [action.ticket] : []))
   return {
     identification: { code: source.code, title: source.title, auditType: source.auditType, process: source.process },
@@ -200,21 +220,33 @@ const officialFromSource = (source: ReportSource) => {
       status: source.plan.status,
       activities: source.plan.activities.map((activity) => ({
         id: activity.id,
-        title: activity.title,
+        typeLabel: auditPlanActivityTypeLabels[activity.type],
+        description: activity.description,
         type: activity.type,
         status: activity.status,
         scheduledStart: activity.scheduledStart.toISOString(),
-        scheduledEnd: activity.scheduledEnd.toISOString(),
-        executionResult: activity.executionResult,
-        executionObservations: activity.executionObservations,
-      })),
+         scheduledEnd: activity.scheduledEnd.toISOString(),
+         executionResult: activity.executionResult,
+         executionObservations: activity.executionObservations,
+         process: activity.process ? { id: activity.process.id, code: activity.process.code, name: activity.process.name } : null,
+         checklistItems: (activity.checklistItemLinks ?? []).map((link) => ({
+           id: link.item.id,
+           description: link.item.description,
+           criteria: link.item.criteria,
+           result: link.item.result,
+           observations: link.item.observations,
+           required: link.item.required,
+         })),
+       })),
     } : null,
     checklists,
     results: {
       checklistTotal: checklistItems.length,
-      checklistEvaluated: checklistItems.filter((item) => item.result !== 'PENDING').length,
-      conform: checklistItems.filter((item) => item.result === 'CONFORM').length,
-      nonConform: checklistItems.filter((item) => item.result === 'NON_CONFORM').length,
+       checklistEvaluated,
+       ...resultCounts,
+       checklistScored,
+       evaluationProgressPercent: checklistItems.length > 0 ? Math.round((checklistEvaluated / checklistItems.length) * 100) : 0,
+       conformityPercent: checklistScored > 0 ? Math.round((resultCounts.conform / checklistScored) * 100) : 0,
       findingsTotal: findings.length,
       findingsOpen: findings.filter((finding) => finding.status !== 'VERIFIED').length,
       ticketTotal: tickets.length,
@@ -234,7 +266,22 @@ export const buildAuditReportSnapshot = async (client: AuditClient, auditId: str
   return auditReportSnapshotSchema.parse({ schemaVersion: 1, generatedAt: new Date().toISOString(), sourceFingerprint: hashSnapshot(official), official, editable })
 }
 
-export const auditReportSourceFingerprint = async (client: AuditClient, auditId: string): Promise<string> => (await buildAuditReportSnapshot(client, auditId)).sourceFingerprint
+export const auditReportSourceFingerprint = async (client: AuditClient, auditId: string, approvedSnapshot?: unknown): Promise<string> => {
+  const current = await buildAuditReportSnapshot(client, auditId)
+  if (!approvedSnapshot || !current.official.plan) return current.sourceFingerprint
+  const approved = auditReportSnapshotSchema.safeParse(approvedSnapshot)
+  const legacyTitles = new Map(approved.data?.official.plan?.activities.flatMap(activity => 'title' in activity ? [[activity.id, activity.title] as const] : []))
+  if (!legacyTitles.size) return current.sourceFingerprint
+
+  // Compare the fields recorded at approval, using the archived wording by ID.
+  // Other changes to the official source must still invalidate the fingerprint.
+  const activities = current.official.plan.activities.map(activity => {
+    if (!('typeLabel' in activity) || !legacyTitles.has(activity.id)) return activity
+    const { typeLabel: _label, description: _description, process: _process, checklistItems: _checklistItems, ...recordedFields } = activity
+    return { ...recordedFields, title: legacyTitles.get(activity.id) }
+  })
+  return hashSnapshot({ ...current.official, plan: { ...current.official.plan, activities } })
+}
 
 const auditActor = (request: Request): AuditActor | null => request.user ? { id: request.user.id, name: request.user.name, email: request.user.email } : null
 const auditEvent = (client: AuditClient, auditId: string, eventType: AuditEventType, summary: string, request: Request, metadata?: Record<string, unknown>) => client.auditEvent.create({ data: { auditId, eventType, summary, actorId: request.user?.id ?? null, actorName: request.user?.name ?? null, actorEmail: request.user?.email ?? null, ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}) } })
@@ -293,7 +340,7 @@ export const registerAuditReportRoutes = ({ app, db, authMiddleware, adminMiddle
     const audit = await auditAccess(db, request, String(request.params.auditId))
     if (!audit) { response.status(404).json({ error: 'Audit not found' }); return }
     const report = await db.auditReport.findUnique({ where: { auditId: audit.id }, include: reportInclude })
-    response.json({ report: report ? reportView(report) : null, currentSourceFingerprint: await auditReportSourceFingerprint(db, audit.id) })
+    response.json({ report: report ? reportView(report) : null, currentSourceFingerprint: await auditReportSourceFingerprint(db, audit.id, report?.versions.find(version => version.id === report.approvedVersionId)?.snapshot) })
   }))
 
   app.post('/api/audits/:auditId/report/draft', authMiddleware, asyncHandler(async (request, response) => {

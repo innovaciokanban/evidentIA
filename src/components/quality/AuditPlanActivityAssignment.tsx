@@ -40,10 +40,7 @@ export function ActivityEditorWithAuditors({ draft, users, processes, members, s
         <button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}>×</button>
       </div>
       <div className="quality-plan-activity-body">
-        <div className="form-grid">
-          <label>Tipo<select value={draft.type} onChange={(event) => onChange({ ...draft, type: event.target.value as AuditPlanActivityDraft['type'] })}>{(Object.keys(auditPlanActivityTypeLabels) as AuditPlanActivityDraft['type'][]).map((type) => <option key={type} value={type}>{auditPlanActivityTypeLabels[type]}</option>)}</select></label>
-          <label>Título<input value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} minLength={3} maxLength={200} required autoFocus /></label>
-        </div>
+        <label>Tipo<select autoFocus value={draft.type} onChange={(event) => onChange({ ...draft, type: event.target.value as AuditPlanActivityDraft['type'] })}>{(Object.keys(auditPlanActivityTypeLabels) as AuditPlanActivityDraft['type'][]).map((type) => <option key={type} value={type}>{auditPlanActivityTypeLabels[type]}</option>)}</select></label>
         <div className="form-grid">
           <label>Inicio<input type="datetime-local" value={draft.scheduledStart} onChange={(event) => onChange({ ...draft, scheduledStart: event.target.value })} required /></label>
           <label>Fin<input type="datetime-local" value={draft.scheduledEnd} onChange={(event) => onChange({ ...draft, scheduledEnd: event.target.value })} required /></label>

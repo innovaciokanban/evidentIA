@@ -1,8 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ReactElement } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import type { Audit, Process } from '../../types'
-import { AuditDetailView, EvidenceActivityComposer } from './AuditDetailView'
+import { AuditDetailView, ChecklistFindingsModal } from './AuditDetailView'
 import { enabledAuditSections } from './audit-navigation.model'
 import type { QualityUser } from './quality.model'
 
@@ -175,7 +174,7 @@ describe('AuditDetailView rendering', () => {
       teamMembers: [{ role: 'LEAD', independenceStatus: 'CLEAR' }],
       plan: completedPlan,
     } as never)
-    expect([...allStages]).toEqual(['resumen', 'equipo', 'plan', 'checklist', 'hallazgos', 'informe'])
+    expect([...allStages]).toEqual(['resumen', 'equipo', 'plan', 'informe'])
   })
 
   it('shows the selected company in the compact dossier header', () => {
@@ -194,8 +193,9 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('Criterio de verificación')
     expect(markup).toContain('id="quality-item-item-1"')
     expect(markup).toContain('Fuente documental')
-    expect(markup).toContain('Editar respuesta')
-    expect(markup).toContain('Gestionar hallazgo')
+    expect(markup).toContain('Guardar evaluación')
+    expect(markup).toContain('Ver hallazgos')
+    expect(markup).toContain('Nuevo hallazgo')
     expect(markup).toContain('Añadir pregunta manual')
     expect(markup).toContain('Sugerir con IA-Checky')
     expect(markup).toContain('Filtros del checklist')
@@ -204,6 +204,26 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('2 visibles')
     expect(markup).toContain('MANUAL')
     expect(markup).not.toContain('>Evidencia<')
+  })
+
+  it('renders only the findings linked to the selected checklist question in its modal', () => {
+    const markup = renderToStaticMarkup(
+        <ChecklistFindingsModal
+          item={audit.checklists![0].items[0]}
+          findings={[audit.findings[0]]}
+          canWrite
+          canCreateFinding
+        onNewFinding={() => undefined}
+        onOpenFinding={() => undefined}
+        onClose={() => undefined}
+      />,
+    )
+
+    expect(markup).toContain('Hallazgos de la pregunta')
+    expect(markup).toContain('Falta de registro de capacitación')
+    expect(markup).toContain('Abrir expediente')
+    expect(markup).toContain('Nuevo hallazgo')
+    expect(markup).not.toContain('Orden en el archivo físico')
   })
 
   it('keeps questions with different IDs even when their text is identical', () => {
@@ -336,26 +356,6 @@ describe('AuditDetailView rendering', () => {
     expect(markup).toContain('Registra un enlace o adjunta un PDF para documentar los resultados de esta auditoría.')
     expect(markup).toContain('Añadir PDF')
     expect(markup).not.toContain('+ Enlace')
-  })
-
-  it('changes to the PDF mode through the real button handler and renders the file selector', () => {
-    const onKindChange = vi.fn()
-    const pdfForm = <form><input type="file" name="file" accept="application/pdf,.pdf" /></form>
-    const urlForm = <form><input type="url" name="url" /></form>
-    const view = EvidenceActivityComposer({ kind: 'url', disabled: false, onKindChange, urlForm, pdfForm }) as ReactElement<{ children: ReactElement[] }>
-    const switcher = view.props.children[0] as ReactElement<{ children: ReactElement[] }>
-    const pdfButton = switcher.props.children[1] as ReactElement<{ onClick: () => void }>
-
-    pdfButton.props.onClick()
-
-    expect(onKindChange).toHaveBeenCalledWith('pdf')
-    const pdfMarkup = renderToStaticMarkup(<EvidenceActivityComposer kind="pdf" disabled={false} onKindChange={onKindChange} urlForm={urlForm} pdfForm={pdfForm} />)
-    expect(pdfMarkup).toContain('type="file"')
-    expect(pdfMarkup).toContain('application/pdf')
-
-    const urlMarkup = renderToStaticMarkup(<EvidenceActivityComposer kind="url" disabled={false} onKindChange={onKindChange} urlForm={urlForm} pdfForm={pdfForm} />)
-    expect(urlMarkup).toContain('type="url"')
-    expect(urlMarkup).not.toContain('type="file"')
   })
 
   it('hides write controls when the user cannot edit the audit', () => {

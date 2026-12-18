@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { FormEvent, KeyboardEvent, ReactNode } from 'react'
+import type { FormEvent, KeyboardEvent } from 'react'
 import { api, apiUpload, ApiError, apiUrl } from '../../api'
 import checkyImage from '../../assets/Aprobado por checky.png'
 import { activeUserOptions, userOptionLabel } from '../../user-status'
@@ -9,8 +9,6 @@ import type {
   AuditChecklistItem,
   AuditCorrectiveAction,
   AuditEvent,
-  AuditEvidence,
-  AuditEvidenceFile,
   AuditFinding,
   AuditPlan,
   AuditPlanResponse,
@@ -29,7 +27,7 @@ import { AuditReportPanel } from './AuditReportPanel'
 import { AuditFollowUpPanel } from './AuditFollowUpPanel'
 import { ChecklistItemModal, type ChecklistItemTarget } from './ChecklistItemModal'
 import { ChecklistCheckyModal, ChecklistCheckyReview, type ChecklistActivityContext } from './ChecklistCheckyReview'
-import { customProcessFromNotes } from './audit-plan.model'
+import { auditPlanActivityTypeLabels, customProcessFromNotes } from './audit-plan.model'
 import { teamReadiness } from './audit-team.model'
 import { enabledAuditSections, executionHasResults, executionStarted, type AuditNavigationFacts } from './audit-navigation.model'
 import {
@@ -41,13 +39,12 @@ import {
   auditChecklistAIGenerationPayload,
   auditChecklistAIErrorMessage,
   auditChecklistAIDimensionLabels,
-  auditEvidenceActivityLinkErrorMessage,
-  auditEvidenceActivityLinkRequest,
   auditFindingActivityLinkErrorMessage,
   auditExecutionSummary,
   auditStatusLabels,
   auditTransitions,
   checklistResultLabels,
+  checklistEvaluationResults,
   checklistResults,
   checklistItemContext,
   checklistCriteriaFromAIProposal,
@@ -55,7 +52,6 @@ import {
   draftFromFinding,
   emptyActionDraft,
   emptyChecklistItemDraft,
-  emptyEvidenceDraft,
   emptyFindingDraft,
   evidenceFileRelationLabel,
   evidenceStorageStateLabels,
@@ -78,7 +74,6 @@ import {
   type AuditChecklistAIDimension,
   type AuditWorkspaceSection,
   type ChecklistItemDraft,
-  type EvidenceDraft,
   type FindingDraft,
   type QualityUser,
 } from './quality.model'
@@ -103,7 +98,7 @@ const closeBlockerMessage = (reason: string, count: number): string => {
 
 type AuditChecklistAIProcessFilter = 'ALL' | Process['type']
 type EvidenceAnchor = { findingId?: string; actionId?: string; itemId?: string; evidenceId?: string; evidenceFileId?: string }
-type EvidenceOperationResponse = { operationId?: string; operationStatus?: EvidenceStorageOperation['status']; file?: AuditEvidenceFile | null }
+type EvidenceOperationResponse = { operationId?: string }
 type FindingActivityContext = {
   activityId: string
   activityTitle: string
@@ -113,16 +108,6 @@ type FindingActivityContext = {
   createdFindingId: string | null
   linkedFindingId: string | null
 }
-type EvidenceActivityContext = {
-  activityId: string
-  activityTitle: string
-  activityStatus: AuditPlanActivity['status']
-  processLabel: string | null
-  kind: 'url' | 'pdf'
-  registeredResourceId: string | null
-  linkError: string | null
-}
-
 const storageOperationStatusLabels: Record<EvidenceStorageOperation['status'], string> = {
   PENDING: 'Pendiente',
   IN_PROGRESS: 'En curso',
@@ -134,19 +119,6 @@ const storageOperationStatusLabels: Record<EvidenceStorageOperation['status'], s
 
 const isTerminalStorageOperation = (status: EvidenceStorageOperation['status']): boolean =>
   status === 'SUCCEEDED' || status === 'FAILED' || status === 'CANCELLED'
-
-export function EvidenceActivityComposer({ kind, disabled, onKindChange, urlForm, pdfForm }: { kind: 'url' | 'pdf'; disabled: boolean; onKindChange: (kind: 'url' | 'pdf') => void; urlForm: ReactNode; pdfForm: ReactNode }) {
-  return (
-    <div className="quality-evidence-activity-composer">
-      <div className="quality-evidence-kind-switch" role="group" aria-label="Tipo de evidencia">
-        <button type="button" className={`button small-button ${kind === 'url' ? 'primary' : 'secondary'}`} onClick={() => onKindChange('url')} disabled={disabled}>Añadir enlace URL</button>
-        <button type="button" className={`button small-button ${kind === 'pdf' ? 'primary' : 'secondary'}`} onClick={() => onKindChange('pdf')} disabled={disabled}>Subir PDF</button>
-      </div>
-      {kind === 'url' ? urlForm : pdfForm}
-    </div>
-  )
-}
-
 
 function findErrorMessage(requestError: unknown, fallback: string): string {
   if (requestError instanceof ApiError) {
@@ -206,7 +178,6 @@ const sectionTabs: Array<{ id: AuditWorkspaceSection; label: string }> = [
   { id: 'equipo', label: 'Equipo auditor' },
   { id: 'plan', label: 'Plan de auditoría' },
   { id: 'checklist', label: 'Checklist' },
-  { id: 'hallazgos', label: 'Hallazgos' },
   { id: 'informe', label: 'Informe de auditoría' },
 ]
 
@@ -215,7 +186,7 @@ const sectionLabels: Record<AuditWorkspaceSection, string> = {
   plan: 'Plan de auditoría',
   equipo: 'Equipo auditor',
   checklist: 'Checklist',
-  hallazgos: 'Hallazgos',
+  hallazgos: 'Plan de auditoría',
   informe: 'Informe de auditoría',
   seguimiento: 'Seguimiento CAPA',
   evidencias: 'Evidencias',
@@ -273,22 +244,17 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   const [aiProcessFilter, setAIProcessFilter] = useState<AuditChecklistAIProcessFilter>('ALL')
   const [aiDimensionFilter, setAIDimensionFilter] = useState<AuditChecklistAIProposal['dimension'] | 'ALL'>('ALL')
   const [aiExpandedProposalIds, setAIExpandedProposalIds] = useState<Set<string>>(new Set())
-  const [responseEditorFor, setResponseEditorFor] = useState<string | null>(null)
-  const [observationsFor, setObservationsFor] = useState<{ checklistId: string; itemId: string } | null>(null)
-  const [observationsDraft, setObservationsDraft] = useState('')
+  const [checklistDrafts, setChecklistDrafts] = useState<Record<string, { result: Exclude<AuditChecklistItem['result'], 'PENDING' | 'NOT_APPLICABLE'> | ''; observations: string }>>({})
   const [highlightItemId, setHighlightItemId] = useState<string | null>(null)
+  const [checklistFindingsItem, setChecklistFindingsItem] = useState<AuditChecklistItem | null>(null)
   const [checklistActivityContext, setChecklistActivityContext] = useState<ChecklistActivityContext | null>(null)
   const [findingActivityContext, setFindingActivityContext] = useState<FindingActivityContext | null>(null)
   const [highlightActionId, setHighlightActionId] = useState<string | null>(null)
   const [highlightFindingId, setHighlightFindingId] = useState<string | null>(null)
   const [dossierFindingId, setDossierFindingId] = useState<string | null>(null)
   const [planRefreshKey, setPlanRefreshKey] = useState(0)
-  const [evidenceActivityContext, setEvidenceActivityContext] = useState<EvidenceActivityContext | null>(null)
-  const [evidenceDraft, setEvidenceDraft] = useState<EvidenceDraft>(emptyEvidenceDraft)
-  const [evidenceSaving, setEvidenceSaving] = useState(false)
   const [findingDraft, setFindingDraft] = useState<FindingDraft>(emptyFindingDraft)
   const [findingFor, setFindingFor] = useState<{ finding: AuditFinding | null } | null>(null)
-  const [pendingNonConformity, setPendingNonConformity] = useState<{ checklistId: string; itemId: string; observations: string } | null>(null)
   const [actionDraft, setActionDraft] = useState<ActionDraft>(emptyActionDraft)
   const [actionFor, setActionFor] = useState<{ findingId: string; action: AuditCorrectiveAction | null } | null>(null)
   const [evidenceFilter, setEvidenceFilter] = useState<EvidenceAnchor | null>(null)
@@ -344,14 +310,13 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     setChecklistDimensionFilter('')
     setChecklistProcessFilter('')
     setAIExpandedProposalIds(new Set())
-    setResponseEditorFor(null)
+    setChecklistDrafts({})
+    setChecklistFindingsItem(null)
     setChecklistActivityContext(null)
     setPendingChecklistLink(null)
     setFindingActivityContext(null)
     setEvidenceFilter(null)
     setEvidenceOperations({})
-    setEvidenceActivityContext(null)
-    setEvidenceDraft(emptyEvidenceDraft)
     setHistoryAuditIdState(initial.id)
     setClosing(false)
     setCloseSummary('')
@@ -402,6 +367,15 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   }, [highlightFindingId])
 
   useEffect(() => {
+    if (!findingFor || findingFor.finding) return
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape' && !busy) cancelFinding()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [findingFor, busy])
+
+  useEffect(() => {
     if (!highlightActionId || activeSection !== 'acciones') return
     const element = document.getElementById(`quality-action-${highlightActionId}`)
     element?.scrollIntoView({ behavior: 'smooth', block: 'center' })
@@ -413,6 +387,10 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   const relatedProcessIds = new Set([audit.processId, ...(audit.relatedProcesses ?? []).map((process) => process.id)])
   const linkedProcedures = (audit.procedures ?? []).map((procedure) => procedure)
   const findingProcedures = linkedProcedures.filter((procedure) => !findingDraft.processId || procedure.processId === findingDraft.processId)
+  const findingChecklistItem = findingDraft.itemId
+    ? (audit.checklists ?? []).flatMap((checklist) => checklist.items).find((item) => item.id === findingDraft.itemId) ?? null
+    : null
+  const findingChecklistContext = findingChecklistItem ? checklistItemContext(findingChecklistItem.criteria ?? '') : null
 
   const results = auditExecutionSummary(audit)
   const closeBlockers = auditCloseBlockers(audit)
@@ -494,7 +472,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                 : !activityExecutionStarted
                   ? { section: 'checklist' as AuditWorkspaceSection, title: 'Prepara el checklist', detail: 'Revisa los criterios antes de iniciar la ejecución de las actividades.', action: 'Abrir checklist' }
                   : !executionResultsAvailable
-                    ? { section: 'hallazgos' as AuditWorkspaceSection, title: 'Registra los resultados de ejecución', detail: 'Las actividades ya comenzaron. Documenta hallazgos y resultados para continuar.', action: 'Abrir hallazgos' }
+                    ? { section: 'plan' as AuditWorkspaceSection, title: 'Registra los resultados de ejecución', detail: 'Las actividades ya comenzaron. Documenta hallazgos y resultados desde la agenda del plan.', action: 'Abrir plan de auditoría' }
                     : { section: 'informe' as AuditWorkspaceSection, title: 'Prepara el informe de auditoría', detail: 'Ya existen resultados de ejecución para preparar el borrador.', action: 'Abrir informe' }
   const allChecklistItems = Array.from(
     (audit.checklists ?? []).flatMap((checklist) => checklist.items),
@@ -561,9 +539,13 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     setAIError('')
     setAIMissingInformation([])
     checklistActivityPlanUpdater.current = onLinked ?? null
+    const activityLabel = activity.process
+      ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}`
+      : auditPlanActivityTypeLabels[activity.type]
     setChecklistActivityContext({
       activityId: activity.id,
-      activityTitle: activity.title,
+      activityLabel,
+      activityTitle: activityLabel,
       activityStatus: activity.status,
       processLabel: activity.process ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}` : customProcessFromNotes(activity.notes) ? `Otro · ${customProcessFromNotes(activity.notes)}` : null,
       mode,
@@ -577,74 +559,21 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     }
   }
 
-  function openFindingCreationFromActivity(activity: AuditPlanActivity) {
+  function openFindingCreationFromActivity(activity: AuditPlanActivity, itemId?: string) {
     if (activity.status !== 'IN_PROGRESS' || readonly || busy) return
+    const activityTitle = activity.process
+      ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}`
+      : auditPlanActivityTypeLabels[activity.type]
     setFindingActivityContext({
       activityId: activity.id,
-      activityTitle: activity.title,
+      activityTitle,
       activityStatus: activity.status,
       processId: activity.process?.id ?? null,
       processLabel: activity.process ? `${activity.process.code ?? 'Proceso'} · ${activity.process.name}` : null,
       createdFindingId: null,
       linkedFindingId: null,
     })
-    startFinding(undefined, activity)
-  }
-
-  async function linkContextEvidence(kind: 'url' | 'pdf', resourceId: string, context: EvidenceActivityContext): Promise<boolean> {
-    if (busy || readonly) return false
-    setBusy(true)
-    setEvidenceActivityContext((current) => current ? { ...current, registeredResourceId: resourceId, linkError: null } : current)
-    try {
-      const planResult = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan`)
-      const activity = planResult.plan.activities.find((candidate) => candidate.id === context.activityId)
-      if (!activity) {
-        const message = 'La actividad de origen ya no está disponible en el plan de auditoría.'
-        setEvidenceActivityContext((current) => current ? { ...current, registeredResourceId: resourceId, linkError: message } : current)
-        return false
-      }
-      if (activity.status !== 'IN_PROGRESS') {
-        const message = 'La evidencia oficial permanece guardada, pero la actividad ya no está en curso y no admite nuevos vínculos.'
-        setEvidenceActivityContext((current) => current ? { ...current, activityStatus: activity.status, registeredResourceId: resourceId, linkError: message } : current)
-        return false
-      }
-      const existingIds = (kind === 'url' ? activity.resources?.evidences : activity.resources?.evidenceFiles)?.map((resource) => resource.id) ?? []
-      const linkRequest = auditEvidenceActivityLinkRequest(kind, existingIds, resourceId)
-      const result = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan/activities/${activity.id}/execution/${linkRequest.endpoint}`, {
-        method: 'PUT',
-        body: JSON.stringify({ [linkRequest.field]: linkRequest.ids }),
-      })
-      const updatedActivity = result.plan.activities.find((candidate) => candidate.id === activity.id)
-      setEvidenceActivityContext((current) => current ? { ...current, activityStatus: updatedActivity?.status ?? current.activityStatus, registeredResourceId: resourceId, linkError: null } : current)
-      setPlanRefreshKey((current) => current + 1)
-      await reload()
-      onNotice('La evidencia oficial quedó guardada y vinculada a la actividad.')
-      return true
-    } catch (requestError) {
-      const message = auditEvidenceActivityLinkErrorMessage(requestError instanceof ApiError ? requestError.status : 0, requestError instanceof ApiError ? requestError.reason : undefined, requestError instanceof ApiError ? requestError.message : '', 'La evidencia oficial permanece guardada, pero no se pudo vincular a la actividad.')
-      setEvidenceActivityContext((current) => current ? { ...current, registeredResourceId: resourceId, linkError: message } : current)
-      return false
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function retryEvidenceContextLink() {
-    const context = evidenceActivityContext
-    if (!context?.registeredResourceId || context.activityStatus !== 'IN_PROGRESS' || busy || readonly) return
-    await linkContextEvidence(context.kind, context.registeredResourceId, context)
-  }
-
-  function openOfficialEvidence(kind: 'url' | 'pdf', evidenceId: string) {
-    selectEvidenceContext(kind === 'url' ? { evidenceId } : { evidenceFileId: evidenceId })
-  }
-
-  function returnToEvidenceActivity() {
-    setEvidenceActivityContext(null)
-    setEvidenceDraft(emptyEvidenceDraft)
-    setUploadFor(null)
-    setPlanRefreshKey((current) => current + 1)
-    selectSection('plan')
+    startFinding(itemId, activity)
   }
 
   function rememberContextItems(itemIds: string[]) {
@@ -741,12 +670,13 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   function goToCloseBlocker(section: AuditWorkspaceSection) {
     if (section === 'acciones') goToActions()
     else if (section === 'evidencias') selectEvidenceContext()
+    else if (section === 'hallazgos') selectSection('plan')
     else selectSection(section)
   }
 
   function selectEvidenceContext(anchor: EvidenceAnchor | null = null) {
     setEvidenceFilter(anchor)
-    selectSection('evidencias')
+    selectSection('plan')
   }
 
   function uploadAnchorFromEvidenceFilter(anchor: EvidenceAnchor | null): { findingId?: string; actionId?: string; itemId?: string } {
@@ -791,13 +721,22 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
   }
 
   function goToChecklistItem(itemId: string) {
-    const item = (audit.checklists ?? []).flatMap((checklist) => checklist.items).find((candidate) => candidate.id === itemId)
-    if (!item) {
-      onNotice('La pregunta vinculada ya no está disponible en el checklist oficial.')
+    const found = (audit.checklists ?? []).flatMap((checklist) => checklist.items.map((item) => ({ item, checklistId: checklist.id }))).find((candidate) => candidate.item.id === itemId)
+    if (!found) {
+      onNotice('La pregunta vinculada ya no está disponible en el checklist.')
       return
     }
-    selectSection('checklist')
-    setHighlightItemId(itemId)
+    selectSection('plan')
+    openEditChecklistItem(found.checklistId, found.item)
+  }
+
+  function openChecklistFindings(itemId: string) {
+    const item = (audit.checklists ?? []).flatMap((checklist) => checklist.items).find((candidate) => candidate.id === itemId)
+    if (!item) {
+      onNotice('La pregunta vinculada ya no está disponible en el checklist.')
+      return
+    }
+    setChecklistFindingsItem(item)
   }
 
   function goToFinding(findingId: string) {
@@ -805,31 +744,55 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
       onNotice('El hallazgo oficial ya no está disponible en este expediente.')
       return
     }
-    setHighlightFindingId(findingId)
-    selectSection('hallazgos')
+    setDossierFindingId(findingId)
   }
 
   function startFinding(itemId?: string, activity?: AuditPlanActivity) {
-    if (!activity) setFindingActivityContext(null)
+    const contextualActivity = activity ?? (itemId
+      ? navigationFacts.plan?.activities.find((candidate) => candidate.status === 'IN_PROGRESS' && (candidate.resources?.checklistItems ?? []).some((item) => item.id === itemId))
+      : undefined)
+    if (contextualActivity) {
+      const activityTitle = contextualActivity.process
+        ? `${contextualActivity.process.code ?? 'Proceso'} · ${contextualActivity.process.name}`
+        : auditPlanActivityTypeLabels[contextualActivity.type]
+      setFindingActivityContext({
+        activityId: contextualActivity.id,
+        activityTitle,
+        activityStatus: contextualActivity.status,
+        processId: contextualActivity.process?.id ?? null,
+        processLabel: contextualActivity.process ? `${contextualActivity.process.code ?? 'Proceso'} · ${contextualActivity.process.name}` : null,
+        createdFindingId: null,
+        linkedFindingId: null,
+      })
+    } else {
+      setFindingActivityContext(null)
+    }
     setFindingFor({ finding: null })
     setFindingDraft({
       ...emptyFindingDraft,
       responsibleId: audit.responsible?.id ?? '',
       ...(itemId ? { itemId } : {}),
-      ...(activity?.process ? { processId: activity.process.id } : {}),
+      ...(contextualActivity?.process ? { processId: contextualActivity.process.id } : {}),
     })
-    setActiveSection('hallazgos')
+  }
+
+  function openChecklistFinding(findingId: string) {
+    setChecklistFindingsItem(null)
+    if (!audit.findings.some((finding) => finding.id === findingId)) {
+      onNotice('El hallazgo oficial ya no está disponible en este expediente.')
+      return
+    }
+    setDossierFindingId(findingId)
   }
 
   function cancelFinding() {
     setFindingFor(null)
-    setPendingNonConformity(null)
   }
 
   function startAction(findingId: string) {
     setActionFor({ findingId, action: null })
     setActionDraft(emptyActionDraft)
-    setActiveSection('acciones')
+    setActiveSection('plan')
   }
 
   async function changeStatus(to: AuditStatus, options: { summary?: string } = {}) {
@@ -1220,26 +1183,21 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     }
   }
 
-  async function updateItemResult(checklistId: string, item: AuditChecklistItem, result: typeof checklistResults[number], observations: string) {
+  async function updateItemResult(checklistId: string, item: AuditChecklistItem, result: Exclude<AuditChecklistItem['result'], 'PENDING' | 'NOT_APPLICABLE'> | '', observations: string) {
     if (checklistResponseReadonly) return
+    if (!result) {
+      onError('Selecciona un resultado antes de guardar la evaluación.')
+      return
+    }
     let findingReviewConfirmed = false
-    if (item.result === 'NON_CONFORM' && (result === 'CONFORM' || result === 'NOT_APPLICABLE')) {
+    if (item.result === 'NON_CONFORM' && result !== 'NON_CONFORM') {
       const confirmed = await askConfirm({
         title: 'Revisar hallazgo asociado',
-        message: 'La respuesta cambiará, pero el hallazgo se conservará. Confirma que revisaste su situación y seguimiento.',
+        message: 'El cambio no elimina ni desvincula los hallazgos. Solo puedes continuar después de resolver la situación asociada y confirmar que la revisaste.',
         confirmLabel: 'Confirmar revisión',
       })
       if (!confirmed) return
       findingReviewConfirmed = true
-    }
-    if (result === 'NON_CONFORM' && item.result !== 'NON_CONFORM') {
-      const existingFinding = audit.findings.find((finding) => finding.itemId === item.id && finding.type === 'NONCONFORMITY')
-      if (!existingFinding) {
-        setPendingNonConformity({ checklistId, itemId: item.id, observations })
-        setResponseEditorFor(null)
-        startFinding(item.id)
-        return
-      }
     }
     setBusy(true)
     try {
@@ -1247,29 +1205,11 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
         method: 'PATCH',
         body: JSON.stringify({ result, observations: observations || null, ...(findingReviewConfirmed ? { findingReviewConfirmed: true } : {}) }),
       })
-      setResponseEditorFor(null)
+      setChecklistDrafts((current) => { const next = { ...current }; delete next[item.id]; return next })
       await reload()
+      onNotice('Evaluación de la pregunta guardada.')
     } catch (requestError) {
       onError(findErrorMessage(requestError, 'No se pudo actualizar el ítem.'))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function saveObservations() {
-    if (!observationsFor || busy) return
-    setBusy(true)
-    try {
-      await api(`/audits/${audit.id}/checklists/${observationsFor.checklistId}/items/${observationsFor.itemId}`, {
-        method: 'PATCH',
-        body: JSON.stringify({ observations: observationsDraft.trim() || null }),
-      })
-      setObservationsFor(null)
-      setObservationsDraft('')
-      await reload()
-      onNotice('Observaciones guardadas.')
-    } catch (requestError) {
-      onError(findErrorMessage(requestError, 'No se pudieron guardar las observaciones.'))
     } finally {
       setBusy(false)
     }
@@ -1300,7 +1240,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     const payload = {
       title: findingFor.finding?.title ?? findingTitleFromDescription(description),
       description: findingDraft.description,
-      type: findingDraft.type,
+      type: findingFor.finding ? findingDraft.type : 'NONCONFORMITY',
       severity: findingDraft.severity,
       dueDate: findingDraft.dueDate || null,
       responsibleId: findingDraft.responsibleId || null,
@@ -1317,22 +1257,27 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
         createdFinding = response.finding
         if (activityContext) {
           setFindingActivityContext((current) => current ? { ...current, createdFindingId: createdFinding!.id, linkedFindingId: null } : current)
-        }
-        if (pendingNonConformity) {
-          await api(`/audits/${audit.id}/checklists/${pendingNonConformity.checklistId}/items/${pendingNonConformity.itemId}`, {
-            method: 'PATCH',
-            body: JSON.stringify({ result: 'NON_CONFORM', observations: pendingNonConformity.observations || null }),
+          const planResult = await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan`)
+          const activity = planResult.plan.activities.find((candidate) => candidate.id === activityContext.activityId)
+          if (!activity) throw new Error('La actividad de origen ya no está disponible en el plan de auditoría.')
+          if (activity.status !== 'IN_PROGRESS') throw new Error('La actividad ya no está en curso; el hallazgo oficial permanece guardado y no se vinculó.')
+          const existingIds = (activity.resources?.findings ?? []).map((finding) => finding.id)
+          await api<{ plan: AuditPlan }>(`/audits/${audit.id}/plan/activities/${activity.id}/execution/findings`, {
+            method: 'PUT',
+            body: JSON.stringify({ findingIds: mergeAuditFindingActivityIds(existingIds, createdFinding.id) }),
           })
+          setPlanRefreshKey((current) => current + 1)
+          setFindingActivityContext((current) => current ? { ...current, linkedFindingId: createdFinding!.id, activityStatus: activity.status } : current)
         }
       }
       setFindingFor(null)
-      setPendingNonConformity(null)
+      setFindingActivityContext(null)
+      setFindingDraft(emptyFindingDraft)
       await reload()
       onNotice(findingFor.finding ? 'Hallazgo actualizado.' : 'Hallazgo creado.')
     } catch (requestError) {
       if (createdFinding && activityContext) {
         setFindingFor(null)
-        setPendingNonConformity(null)
         await reload().catch(() => undefined)
         onError(`El hallazgo «${createdFinding.title}» quedó guardado en el expediente, pero no se completó el resto del flujo. Puedes reintentar únicamente la vinculación desde este contexto. ${findErrorMessage(requestError, '')}`.trim())
       } else {
@@ -1474,37 +1419,9 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     return null
   }
 
-  async function saveEvidence(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    if (evidenceSaving || readonly || !evidenceActivityContext || evidenceActivityContext.kind !== 'url' || evidenceActivityContext.registeredResourceId) return
-    if (evidenceActivityContext.activityStatus !== 'IN_PROGRESS') {
-      setEvidenceActivityContext((current) => current ? { ...current, linkError: 'La actividad ya no está en curso y no admite nuevas evidencias.' } : current)
-      return
-    }
-    setEvidenceSaving(true)
-    try {
-      const result = await api<{ evidence: AuditEvidence }>(`/audits/${audit.id}/evidences`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: evidenceDraft.name.trim(),
-          description: evidenceDraft.description.trim(),
-          url: evidenceDraft.url.trim(),
-          findingId: evidenceDraft.findingId || null,
-        }),
-      })
-      await reload().catch(() => undefined)
-      await linkContextEvidence('url', result.evidence.id, evidenceActivityContext)
-    } catch (requestError) {
-      onError(findErrorMessage(requestError, 'No se pudo registrar la evidencia URL.'))
-    } finally {
-      setEvidenceSaving(false)
-    }
-  }
-
   async function uploadFile(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
-    const activityContext = evidenceActivityContext?.kind === 'pdf' ? evidenceActivityContext : null
-    if ((!uploadFor && !activityContext) || uploading) return
+    if (!uploadFor || uploading) return
     const input = (event.currentTarget.elements.namedItem('file') as HTMLInputElement | null)
     const file = input?.files?.[0]
     if (!file) {
@@ -1514,24 +1431,14 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
     setUploading(true)
     setUploadProgress(0)
     try {
-      const result = await apiUpload<EvidenceOperationResponse>(`/audits/${audit.id}/evidence-files`, file, uploadFor ?? {}, setUploadProgress)
-      let uploadedFileId = result.file?.id ?? null
+      const result = await apiUpload<EvidenceOperationResponse>(`/audits/${audit.id}/evidence-files`, file, uploadFor, setUploadProgress)
       if (result.operationId) {
         const operation = watchEvidenceOperation(result.operationId)
-        if (activityContext) uploadedFileId = uploadedFileId ?? await operation
-        else void operation
+        void operation
       }
       setUploadFor(null)
       await reload()
-      if (activityContext) {
-        if (!uploadedFileId) {
-          setEvidenceActivityContext((current) => current ? { ...current, linkError: 'El PDF oficial quedó registrado, pero todavía no pudimos identificarlo para vincularlo. Revisa las operaciones de almacenamiento e inténtalo de nuevo.' } : current)
-        } else {
-          await linkContextEvidence('pdf', uploadedFileId, activityContext)
-        }
-      } else {
-        onNotice(result.operationId ? 'PDF registrado; se está procesando.' : 'PDF adjuntado correctamente.')
-      }
+      onNotice(result.operationId ? 'PDF registrado; se está procesando.' : 'PDF adjuntado correctamente.')
     } catch (requestError) {
       onError(findErrorMessage(requestError, 'No se pudo subir el PDF.'))
     } finally {
@@ -1558,7 +1465,6 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
 
   const tabBadges: Partial<Record<AuditWorkspaceSection, number>> = {
     checklist: checklistPending,
-    hallazgos: results.findingsOpen,
     evidencias: evidenceCount,
     acciones: results.actionsOpen,
   }
@@ -1780,7 +1686,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
 
       {displaySection === 'plan' && (
         <div role="tabpanel" id="quality-panel-plan" aria-labelledby="quality-tab-plan" tabIndex={0} className="quality-tab-panel">
-          <AuditPlanSection key={`${audit.id}:${planRefreshKey}`} audit={audit} users={users} processes={processes} canWrite={canWrite} currentUserId={currentUserId} readOnly={readonly} onNotice={onNotice} onNavigationChanged={() => void refreshNavigationFacts()} onOpenTeam={() => selectSection('equipo')} onOpenChecklistItem={goToChecklistItem} onCreateChecklistItem={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'manual', onLinked)} onRequestChecklistProposals={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'checky', onLinked)} onCreateFinding={openFindingCreationFromActivity} onOpenFinding={goToFinding} onOpenEvidence={openOfficialEvidence} />
+            <AuditPlanSection key={`${audit.id}:${planRefreshKey}`} audit={audit} users={users} processes={processes} canWrite={canWrite} currentUserId={currentUserId} readOnly={readonly} onNotice={onNotice} onNavigationChanged={() => void refreshNavigationFacts()} onOpenChecklistItem={goToChecklistItem} onCreateChecklistItem={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'manual', onLinked)} onRequestChecklistProposals={(activity, onLinked) => openChecklistCreationFromActivity(activity, 'checky', onLinked)} onCreateFinding={openFindingCreationFromActivity} onOpenChecklistFindings={openChecklistFindings} onOpenFinding={goToFinding} />
         </div>
       )}
 
@@ -1834,11 +1740,12 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
               <p className="muted">No hay preguntas con estos filtros.</p>
             ) : (
                 <div className="quality-items">
-                  {filteredChecklistItems.map((item) => {
-                    const checklistId = item.checklistId
+                   {filteredChecklistItems.map((item) => {
+                     const checklistId = item.checklistId
                          const context = checklistItemContext(item.criteria)
-                        const editingResponse = responseEditorFor === item.id
-                        const cardClasses = [
+                         const itemFindings = audit.findings.filter((finding) => finding.itemId === item.id)
+                         const responseDraft = checklistDrafts[item.id] ?? { result: item.result === 'PENDING' || item.result === 'NOT_APPLICABLE' ? '' : item.result, observations: item.observations ?? '' }
+                         const cardClasses = [
                           'quality-item-card',
                           item.result === 'NON_CONFORM' ? 'is-non-conform' : '',
                           item.required && item.result === 'PENDING' ? 'is-required-pending' : '',
@@ -1854,16 +1761,14 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                                   <h4>{item.description}</h4>
                                 </div>
                               </div>
-                              <div className="quality-item-response">
-                                <span className="quality-item-label">Respuesta seleccionada</span>
-                                 {editingResponse ? (
-                                   <select className="quality-item-result-select" value={item.result} onChange={(event) => void updateItemResult(checklistId, item, event.target.value as typeof checklistResults[number], item.observations ?? '')} aria-label={`Resultado de ${item.description.slice(0, 40)}`}>
-                                    {checklistResults.map((result) => <option key={result} value={result}>{checklistResultLabels[result]}</option>)}
-                                  </select>
-                                ) : (
-                                  <span className={`quality-result-badge ${item.result.toLowerCase()}`}>{checklistResultLabels[item.result]}</span>
-                                )}
-                              </div>
+                               <div className="quality-item-response">
+                                 <span className="quality-item-label">Resultado de la pregunta</span>
+                                 <select className="quality-item-result-select" value={responseDraft.result} onChange={(event) => setChecklistDrafts((current) => ({ ...current, [item.id]: { ...responseDraft, result: event.target.value as typeof responseDraft.result } }))} disabled={checklistResponseReadonly} aria-label={`Resultado de ${item.description.slice(0, 40)}`}>
+                                   <option value="">Selecciona un resultado</option>
+                                   {checklistEvaluationResults.map((result) => <option key={result} value={result}>{checklistResultLabels[result]}</option>)}
+                                 </select>
+                                 {item.result === 'NOT_APPLICABLE' && <small className="quality-item-historical-result">Resultado histórico: No aplica</small>}
+                               </div>
                             </div>
                             <div className="quality-item-context" aria-label="Contexto de verificación">
                               <div><span>Criterio de verificación</span><p>{context.verification}</p></div>
@@ -1872,43 +1777,32 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                             </div>
                             <div className="quality-item-observation-block">
                               <div className="quality-item-observation-heading">
-                                <span className="quality-item-label">Observación</span>
-                                {!checklistResponseReadonly && !observationsFor && (
-                                   <button type="button" className="quality-item-subtle-button" onClick={() => { setObservationsFor({ checklistId, itemId: item.id }); setObservationsDraft(item.observations ?? '') }}>
-                                    {item.observations ? 'Editar observación' : 'Añadir observación'}
-                                  </button>
-                                )}
+                                 <span className="quality-item-label">Observaciones de ejecución</span>
                               </div>
-                              {observationsFor?.itemId === item.id ? (
-                                <span className="quality-observations-editor">
-                                  <textarea value={observationsDraft} onChange={(event) => setObservationsDraft(event.target.value)} maxLength={2000} rows={2} placeholder="Observaciones del criterio…" aria-label="Observaciones" />
-                                  <span className="quality-observations-editor-actions">
-                                    <button type="button" className="button secondary small-button" disabled={busy} onClick={() => void saveObservations()}>Guardar observación</button>
-                                    <button type="button" className="quality-item-subtle-button" onClick={() => { setObservationsFor(null); setObservationsDraft('') }}>Cancelar</button>
-                                  </span>
-                                </span>
-                              ) : (
-                                <p>{item.observations || 'Sin observación registrada.'}</p>
-                              )}
+                              <textarea value={responseDraft.observations} onChange={(event) => setChecklistDrafts((current) => ({ ...current, [item.id]: { ...responseDraft, observations: event.target.value } }))} maxLength={2000} rows={2} placeholder="Registra hechos observados, evidencia o incidencias de ejecución." aria-label="Observaciones de ejecución" disabled={checklistResponseReadonly} />
                             </div>
                             <div className="quality-item-actions" aria-label="Acciones de la pregunta">
                               {!checklistResponseReadonly && (
-                                <button type="button" className="button secondary small-button quality-item-action" onClick={() => setResponseEditorFor((current) => current === item.id ? null : item.id)}>
-                                  <span className="quality-item-action-icon" aria-hidden="true">↻</span>{editingResponse ? 'Cerrar edición' : 'Editar respuesta'}
-                                </button>
+                                 <button type="button" className="button primary small-button quality-item-action" onClick={() => void updateItemResult(checklistId, item, responseDraft.result, responseDraft.observations)} disabled={busy}>
+                                   {busy ? 'Guardando…' : 'Guardar evaluación'}
+                                 </button>
                               )}
-                              {!readonly && (
-                                <>
+                               {!readonly && (
+                                 <>
+                                   <button type="button" className="button secondary small-button quality-item-action" onClick={() => setChecklistFindingsItem(item)} aria-haspopup="dialog" aria-controls={`checklist-findings-${item.id}`}>
+                                     <span className="quality-item-action-icon" aria-hidden="true">!</span>Ver hallazgos <span className="quality-item-action-count">{itemFindings.length}</span>
+                                   </button>
                                    <button type="button" className="button secondary small-button quality-item-action" onClick={() => openEditChecklistItem(checklistId, item)}>
-                                    <span className="quality-item-action-icon" aria-hidden="true">✎</span>Editar pregunta
-                                  </button>
-                                  <button type="button" className="button primary small-button quality-item-action" onClick={() => startFinding(item.id)}>
-                                    <span className="quality-item-action-icon" aria-hidden="true">△</span>Gestionar hallazgo
-                                  </button>
+                                     <span className="quality-item-action-icon" aria-hidden="true">✎</span>Editar pregunta
+                                   </button>
+                                    {item.result === 'NON_CONFORM' && <button type="button" className="button secondary small-button quality-item-action" onClick={() => startFinding(item.id)}>
+                                      <span className="quality-item-action-icon" aria-hidden="true">△</span>Nuevo hallazgo
+                                    </button>}
                                    <button type="button" className="quality-item-delete" aria-label={`Eliminar pregunta ${item.description.slice(0, 40)}`} onClick={() => void removeItem(checklistId, item)}>×</button>
                                 </>
                               )}
                             </div>
+                            {readonly && <button type="button" className="quality-item-related-findings" onClick={() => setChecklistFindingsItem(item)} aria-haspopup="dialog" aria-controls={`checklist-findings-${item.id}`}>Ver hallazgos <span>{itemFindings.length}</span></button>}
                           </article>
                         )
                   })}
@@ -1950,9 +1844,6 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                 <p className="detail-label">HALLAZGOS</p>
                 <h2>No conformidades y observaciones</h2>
               </div>
-              {!readonly && (
-                <button type="button" className="button secondary" onClick={() => startFinding()}>+ Hallazgo</button>
-              )}
             </div>
             {!readonly && pendingEfficacy.length > 0 && (
               <p className="quality-attention-note" role="status">{pendingEfficacy.length} no conformidad(es) resuelta(s) sin verificación de eficacia: regístrala antes de verificar y cerrar.</p>
@@ -2042,156 +1933,11 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
             )}
           </section>
 
-          {findingFor && (
-            <section className="panel quality-inline-panel">
-              <p className="detail-label">{findingFor.finding ? 'EDITAR HALLAZGO' : 'NUEVO HALLAZGO'}</p>
-              <p className="quality-finding-form-note">{findingFor.finding ? 'El título histórico se conserva. Actualiza la descripción y la evidencia objetiva sin perder la trazabilidad.' : 'El título se generará automáticamente a partir de la descripción y la evidencia objetiva.'}</p>
-              <form onSubmit={saveFinding} className="procedure-form quality-finding-form">
-                  {findingDraft.itemId && (
-                    <div className="procedure-field-wide quality-finding-criterion">
-                      <strong>Criterio incumplido</strong>
-                      <span>{(audit.checklists ?? []).flatMap((checklist) => checklist.items).find((item) => item.id === findingDraft.itemId)?.criteria ?? 'Criterio no disponible'}</span>
-                    </div>
-                  )}
-                  <label className="procedure-field-wide">Descripción y evidencia objetiva
-                    <textarea value={findingDraft.description} onChange={(event) => setFindingDraft((current) => ({ ...current, description: event.target.value }))} minLength={1} maxLength={5000} required rows={3} placeholder="Describe el hallazgo y la evidencia objetiva constatada (qué se observó, dónde y cuándo)." />
-                </label>
-                  <label>Tipo
-                    <select value={findingDraft.type} onChange={(event) => setFindingDraft((current) => ({ ...current, type: event.target.value as FindingDraft['type'] }))} disabled={Boolean(pendingNonConformity)}>
-                    {(Object.keys(findingTypeLabels) as Array<FindingDraft['type']>).map((type) => <option key={type} value={type}>{findingTypeLabels[type]}</option>)}
-                  </select>
-                </label>
-                <label>Severidad
-                  <select value={findingDraft.severity} onChange={(event) => setFindingDraft((current) => ({ ...current, severity: event.target.value as FindingDraft['severity'] }))}>
-                    {(Object.keys(findingSeverityLabels) as Array<FindingDraft['severity']>).map((severity) => <option key={severity} value={severity}>{findingSeverityLabels[severity]}</option>)}
-                  </select>
-                </label>
-                <label>Responsable
-                  <select value={findingDraft.responsibleId} onChange={(event) => setFindingDraft((current) => ({ ...current, responsibleId: event.target.value }))}>
-                    <option value="">Sin asignar</option>
-                    {findingUsers.map((person) => <option key={person.id} value={person.id}>{userOptionLabel(person)}</option>)}
-                  </select>
-                </label>
-                <label>Fecha límite
-                  <input type="date" value={findingDraft.dueDate} onChange={(event) => setFindingDraft((current) => ({ ...current, dueDate: event.target.value }))} />
-                </label>
-                  <label>Ítem de checklist
-                    <select value={findingDraft.itemId} onChange={(event) => setFindingDraft((current) => ({ ...current, itemId: event.target.value }))} disabled={Boolean(pendingNonConformity)}>
-                    <option value="">Sin vínculo</option>
-                    {(audit.checklists ?? []).flatMap((checklist) => checklist.items.map((item) => (
-                      <option key={item.id} value={item.id}>{checklist.name}: {item.description.slice(0, 60)}</option>
-                    )))}
-                  </select>
-                </label>
-                <label>Proceso
-                  <select value={findingDraft.processId} onChange={(event) => setFindingDraft((current) => ({ ...current, processId: event.target.value, procedureId: current.procedureId && findingProcedures.some((procedure) => procedure.id === current.procedureId && procedure.processId === event.target.value) ? current.procedureId : '' }))}>
-                    <option value="">Sin vínculo</option>
-                    {processes.filter((process) => relatedProcessIds.has(process.id)).map((process) => (
-                      <option key={process.id} value={process.id}>{process.code} · {process.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <label>Procedimiento
-                  <select value={findingDraft.procedureId} onChange={(event) => setFindingDraft((current) => ({ ...current, procedureId: event.target.value }))}>
-                    <option value="">Sin vínculo</option>
-                    {findingProcedures.map((procedure) => (
-                      <option key={procedure.id} value={procedure.id}>{procedure.code} · {procedure.name}</option>
-                    ))}
-                  </select>
-                </label>
-                {findingFor.finding && findingFor.finding.type === 'NONCONFORMITY' && (
-                  <label className="procedure-field-wide">Verificación de eficacia
-                    <textarea value={findingDraft.efficacyVerification} onChange={(event) => setFindingDraft((current) => ({ ...current, efficacyVerification: event.target.value }))} maxLength={5000} rows={2} placeholder="Resultado de la verificación de que la corrección surtió efecto." />
-                  </label>
-                )}
-                <div className="procedure-form-actions procedure-field-wide">
-                  <button type="submit" className="button primary" disabled={busy}>Guardar</button>
-                  <button type="button" className="button secondary" onClick={cancelFinding}>Cancelar</button>
-                </div>
-              </form>
-            </section>
-          )}
         </div>
       )}
 
       {displaySection === 'evidencias' && (
         <div role="tabpanel" id="quality-panel-evidencias" aria-labelledby="quality-detail-title" tabIndex={0} className="quality-tab-panel">
-          {evidenceActivityContext && (
-            <section className="quality-evidence-activity-context" aria-label="Contexto de actividad">
-              <div className="quality-evidence-activity-context-copy">
-                <p className="detail-label">CONTEXTO DE ACTIVIDAD</p>
-                <h3>Añadir evidencia desde la actividad</h3>
-                <p>Actividad de origen: <strong>{evidenceActivityContext.activityTitle}</strong> · <strong>{evidenceActivityContext.processLabel ?? 'Actividad general'}</strong></p>
-                <EvidenceActivityComposer
-                  kind={evidenceActivityContext.kind}
-                  disabled={Boolean(evidenceActivityContext.registeredResourceId) || evidenceSaving || uploading}
-                  onKindChange={(kind) => {
-                    if (evidenceActivityContext.registeredResourceId) return
-                    setEvidenceActivityContext((current) => current ? { ...current, kind, linkError: null } : current)
-                    setUploadFor(kind === 'pdf' ? {} : null)
-                  }}
-                  urlForm={!evidenceActivityContext.registeredResourceId && !readonly ? (
-                    <form onSubmit={saveEvidence} className="quality-evidence-context-form">
-                      <label>Nombre de la evidencia
-                        <input value={evidenceDraft.name} onChange={(event) => setEvidenceDraft((current) => ({ ...current, name: event.target.value }))} minLength={1} maxLength={200} required placeholder="Ej. Acta de entrevista" />
-                      </label>
-                      <label>Enlace URL
-                        <input type="url" value={evidenceDraft.url} onChange={(event) => setEvidenceDraft((current) => ({ ...current, url: event.target.value }))} maxLength={500} required placeholder="https://..." />
-                      </label>
-                      <label className="quality-field-wide">Descripción
-                        <textarea value={evidenceDraft.description} onChange={(event) => setEvidenceDraft((current) => ({ ...current, description: event.target.value }))} maxLength={5000} rows={2} placeholder="Qué demuestra esta evidencia." />
-                      </label>
-                      <label>Hallazgo asociado
-                        <select value={evidenceDraft.findingId} onChange={(event) => setEvidenceDraft((current) => ({ ...current, findingId: event.target.value }))}>
-                          <option value="">Auditoría</option>
-                          {audit.findings.map((finding) => <option key={finding.id} value={finding.id}>{finding.title}</option>)}
-                        </select>
-                      </label>
-                      <div className="procedure-form-actions quality-field-wide">
-                        <button type="submit" className="button primary" disabled={evidenceSaving}>{evidenceSaving ? 'Guardando…' : 'Guardar enlace y vincular'}</button>
-                        <button type="button" className="button secondary" onClick={returnToEvidenceActivity} disabled={evidenceSaving}>Cancelar</button>
-                      </div>
-                    </form>
-                  ) : null}
-                  pdfForm={!evidenceActivityContext.registeredResourceId && !readonly ? (
-                    <form onSubmit={uploadFile} className="quality-inline-form quality-evidence-context-form">
-                      <label>Archivo PDF
-                        <input type="file" name="file" accept="application/pdf,.pdf" required />
-                      </label>
-                      <label>Anclar a
-                        <select
-                          value={uploadFor?.findingId ? `finding:${uploadFor.findingId}` : uploadFor?.actionId ? `action:${uploadFor.actionId}` : uploadFor?.itemId ? `item:${uploadFor.itemId}` : ''}
-                          onChange={(event) => {
-                            const value = event.target.value
-                            if (value.startsWith('finding:')) setUploadFor({ findingId: value.slice(8) })
-                            else if (value.startsWith('action:')) setUploadFor({ actionId: value.slice(7) })
-                            else if (value.startsWith('item:')) setUploadFor({ itemId: value.slice(5) })
-                            else setUploadFor({})
-                          }}
-                        >
-                          <option value="">Auditoría</option>
-                          {audit.findings.map((finding) => <option key={finding.id} value={`finding:${finding.id}`}>Hallazgo: {finding.title}</option>)}
-                          {audit.findings.flatMap((finding) => (finding.actions ?? []).map((action) => <option key={action.id} value={`action:${action.id}`}>Acción: {action.title}</option>))}
-                          {(audit.checklists ?? []).flatMap((checklist) => checklist.items.map((item) => <option key={item.id} value={`item:${item.id}`}>Ítem: {item.description.slice(0, 50)}</option>))}
-                        </select>
-                      </label>
-                      {uploading && <span className="quality-upload-progress" role="status" aria-live="polite">{uploadProgress === null ? 'Subiendo…' : `Subiendo… ${uploadProgress}%`}</span>}
-                      <button type="submit" className="button primary" disabled={uploading}>{uploading ? 'Subiendo…' : 'Adjuntar PDF'}</button>
-                      <button type="button" className="button secondary" onClick={returnToEvidenceActivity}>Cancelar</button>
-                    </form>
-                  ) : null}
-                />
-                {evidenceActivityContext.registeredResourceId && !evidenceActivityContext.linkError && <p className="quality-evidence-context-success" role="status">Evidencia oficial guardada y vinculada a la actividad.</p>}
-                {evidenceActivityContext.linkError && (
-                  <div className="quality-evidence-context-error" role="alert">
-                    <p>{evidenceActivityContext.linkError}</p>
-                    {evidenceActivityContext.registeredResourceId && evidenceActivityContext.activityStatus === 'IN_PROGRESS' && !readonly && <button type="button" className="button secondary small-button" onClick={() => void retryEvidenceContextLink()} disabled={busy}>Reintentar solo la vinculación</button>}
-                  </div>
-                )}
-              </div>
-              <button type="button" className="text-button" onClick={returnToEvidenceActivity}>Volver a la actividad</button>
-            </section>
-          )}
           <section id="quality-evidence" className="panel quality-evidence">
             <div className="panel-heading">
               <div>
@@ -2202,7 +1948,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                 </p>
               </div>
               <div>
-                {!readonly && !evidenceActivityContext && (
+                {!readonly && (
                   <button type="button" className="button primary quality-evidence-add-button" onClick={() => setUploadFor(uploadAnchorFromEvidenceFilter(hasEvidenceFilter ? evidenceFilter : null))}>
                     <span aria-hidden="true">+</span> Añadir PDF
                   </button>
@@ -2277,7 +2023,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
                 ))}
               </ul>
             )}
-            {!evidenceActivityContext && uploadFor && !readonly && (
+            {uploadFor && !readonly && (
               <form onSubmit={uploadFile} className="quality-inline-form">
                 <label>Archivo PDF
                   <input type="file" name="file" accept="application/pdf,.pdf" required />
@@ -2453,7 +2199,7 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
 
       {displaySection === 'informe' && (
         <div role="tabpanel" id="quality-panel-informe" aria-labelledby="quality-tab-informe" tabIndex={0} className="quality-tab-panel">
-          <AuditReportPanel auditId={audit.id} canWrite={canWrite} onError={onError} onNotice={onNotice} />
+          <AuditReportPanel auditId={audit.id} companyName={companyName} canWrite={canWrite} onError={onError} onNotice={onNotice} onOpenFinding={goToFinding} onOpenTicket={onOpenTicket} />
         </div>
       )}
 
@@ -2536,8 +2282,79 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
           </section>
         </div>
       )}
+      {findingFor && (
+        <div className={findingFor.finding ? '' : 'drawer-backdrop centered-backdrop'} onMouseDown={(event) => { if (!findingFor.finding && event.target === event.currentTarget) cancelFinding() }}>
+           <section className={findingFor.finding ? 'panel quality-inline-panel' : 'drawer centered-modal company-modal quality-finding-modal'} role={findingFor.finding ? undefined : 'dialog'} aria-modal={findingFor.finding ? undefined : true} aria-labelledby={findingFor.finding ? undefined : 'quality-finding-modal-title'}>
+             {!findingFor.finding && <div className="company-modal-header">
+               <div className="company-modal-icon" aria-hidden="true">!</div>
+               <div className="company-modal-title"><p className="eyebrow">REGISTRO DE HALLAZGO</p><h2 id="quality-finding-modal-title">Nuevo hallazgo</h2><p className="company-modal-subtitle">Documenta la desviación y conserva su trazabilidad en la actividad de auditoría.</p></div>
+               <button type="button" className="icon-button" aria-label="Cerrar registro de hallazgo" onClick={cancelFinding} disabled={busy}>×</button>
+             </div>}
+             {findingFor.finding && <p className="detail-label">EDITAR HALLAZGO</p>}
+             <p className="quality-finding-form-note">{findingFor.finding ? 'El título histórico se conserva. Actualiza la descripción y la evidencia objetiva sin perder la trazabilidad.' : 'El título se generará automáticamente a partir de la descripción y la evidencia objetiva.'}</p>
+             <form onSubmit={saveFinding} className="procedure-form quality-finding-form">
+               {!findingFor.finding && findingDraft.itemId && <div className="procedure-field-wide quality-finding-context-card">
+                 <div className="quality-finding-context-header">
+                   <div><span className="quality-finding-context-kicker">Pregunta asociada</span><strong>{findingChecklistItem?.description ?? 'Pregunta vinculada'}</strong></div>
+                   <span className="quality-finding-type-pill">No conformidad</span>
+                 </div>
+                 <div className="quality-finding-context-grid">
+                   <div><span>Criterio incumplido</span><strong>{findingChecklistContext?.verification ?? findingChecklistItem?.criteria ?? 'Criterio no disponible'}</strong></div>
+                   <div><span>Fuente documental</span><strong>{findingChecklistContext?.source ?? 'No especificada'}</strong></div>
+                   <div><span>Dimensión</span><strong>{findingChecklistContext?.dimension ?? 'No especificada'}</strong></div>
+                   <div><span>Origen</span><strong>{findingChecklistContext?.origin === 'CHECKY' ? 'IA-Checky' : 'Manual'}</strong></div>
+                 </div>
+               </div>}
+               {findingFor.finding && findingDraft.itemId && <div className="procedure-field-wide quality-finding-criterion"><strong>Criterio incumplido</strong><span>{findingChecklistItem?.criteria ?? 'Criterio no disponible'}</span></div>}
+               <label className="procedure-field-wide">Descripción y evidencia objetiva
+                 <textarea value={findingDraft.description} onChange={(event) => setFindingDraft((current) => ({ ...current, description: event.target.value }))} minLength={1} maxLength={5000} required rows={3} placeholder="Describe el hallazgo y la evidencia objetiva constatada (qué se observó, dónde y cuándo)." />
+               </label>
+               <label>Severidad
+                <select value={findingDraft.severity} onChange={(event) => setFindingDraft((current) => ({ ...current, severity: event.target.value as FindingDraft['severity'] }))}>
+                  {(Object.keys(findingSeverityLabels) as Array<FindingDraft['severity']>).map((severity) => <option key={severity} value={severity}>{findingSeverityLabels[severity]}</option>)}
+                </select>
+              </label>
+              <label>Responsable
+                <select value={findingDraft.responsibleId} onChange={(event) => setFindingDraft((current) => ({ ...current, responsibleId: event.target.value }))}>
+                  <option value="">Sin asignar</option>
+                  {findingUsers.map((person) => <option key={person.id} value={person.id}>{userOptionLabel(person)}</option>)}
+                </select>
+              </label>
+              <label>Fecha límite
+                <input type="date" value={findingDraft.dueDate} onChange={(event) => setFindingDraft((current) => ({ ...current, dueDate: event.target.value }))} />
+              </label>
+               <label>Ítem de checklist
+                 <select value={findingDraft.itemId} onChange={(event) => setFindingDraft((current) => ({ ...current, itemId: event.target.value }))} disabled={Boolean(!findingFor.finding && findingActivityContext && findingDraft.itemId)}>
+                  <option value="">Sin vínculo</option>
+                  {(audit.checklists ?? []).flatMap((checklist) => checklist.items.map((item) => <option key={item.id} value={item.id}>{checklist.name}: {item.description.slice(0, 60)}</option>))}
+                </select>
+              </label>
+              <label>Proceso
+                <select value={findingDraft.processId} onChange={(event) => setFindingDraft((current) => ({ ...current, processId: event.target.value, procedureId: current.procedureId && findingProcedures.some((procedure) => procedure.id === current.procedureId && procedure.processId === event.target.value) ? current.procedureId : '' }))}>
+                  <option value="">Sin vínculo</option>
+                  {processes.filter((process) => relatedProcessIds.has(process.id)).map((process) => <option key={process.id} value={process.id}>{process.code} · {process.name}</option>)}
+                </select>
+              </label>
+              <label>Procedimiento
+                <select value={findingDraft.procedureId} onChange={(event) => setFindingDraft((current) => ({ ...current, procedureId: event.target.value }))}>
+                  <option value="">Sin vínculo</option>
+                  {findingProcedures.map((procedure) => <option key={procedure.id} value={procedure.id}>{procedure.code} · {procedure.name}</option>)}
+                </select>
+              </label>
+              {findingFor.finding && findingFor.finding.type === 'NONCONFORMITY' && <label className="procedure-field-wide">Verificación de eficacia
+                <textarea value={findingDraft.efficacyVerification} onChange={(event) => setFindingDraft((current) => ({ ...current, efficacyVerification: event.target.value }))} maxLength={5000} rows={2} placeholder="Resultado de la verificación de que la corrección surtió efecto." />
+              </label>}
+              <div className="procedure-form-actions procedure-field-wide">
+                <button type="submit" className="button primary" disabled={busy}>{busy ? 'Guardando…' : 'Guardar'}</button>
+                <button type="button" className="button secondary" onClick={cancelFinding} disabled={busy}>Cancelar</button>
+              </div>
+            </form>
+          </section>
+        </div>
+      )}
       {displaySection === 'plan' && checklistActivityContext?.mode === 'checky' && <ChecklistCheckyModal {...checkyReviewProps} context={checklistActivityContext} onClose={closeCheckyActivityModal} />}
       {itemFor && <ChecklistItemModal itemFor={itemFor} itemDraft={itemDraft} itemError={itemError} busy={busy} linkPending={Boolean(pendingChecklistLink)} onChange={(draft) => { setItemError(''); setItemDraft(draft) }} onSubmit={(event) => void saveItem(event)} onClose={closeChecklistItemModal} />}
+      {checklistFindingsItem && <ChecklistFindingsModal item={checklistFindingsItem} findings={audit.findings.filter((finding) => finding.itemId === checklistFindingsItem.id)} canWrite={!readonly} canCreateFinding={!readonly && checklistFindingsItem.result === 'NON_CONFORM'} onNewFinding={() => { setChecklistFindingsItem(null); startFinding(checklistFindingsItem.id) }} onOpenFinding={openChecklistFinding} onClose={() => setChecklistFindingsItem(null)} />}
       {dossierFinding && (
         <FindingDossier
           key={dossierFinding.id}
@@ -2557,6 +2374,58 @@ export function AuditDetailView({ audit: initial, users, processes, canWrite, cu
           }}
         />
       )}
+    </div>
+  )
+}
+
+export function ChecklistFindingsModal({ item, findings, canWrite, canCreateFinding, onNewFinding, onOpenFinding, onClose }: { item: AuditChecklistItem; findings: AuditFinding[]; canWrite: boolean; canCreateFinding?: boolean; onNewFinding: () => void; onOpenFinding: (findingId: string) => void; onClose: () => void }) {
+  const modalRef = useRef<HTMLElement>(null)
+
+  useEffect(() => {
+    modalRef.current?.focus()
+    const handleKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') onClose()
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose])
+
+  return (
+    <div className="drawer-backdrop centered-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}>
+      <section ref={modalRef} id={`checklist-findings-${item.id}`} className="drawer centered-modal company-modal checklist-findings-modal" role="dialog" aria-modal="true" aria-labelledby={`checklist-findings-title-${item.id}`} tabIndex={-1}>
+        <header className="company-modal-header">
+          <div className="company-modal-icon checklist-findings-modal-icon" aria-hidden="true">!</div>
+          <div className="company-modal-title">
+            <p className="eyebrow">SEGUIMIENTO DEL CHECKLIST</p>
+            <h2 id={`checklist-findings-title-${item.id}`}>Hallazgos de la pregunta</h2>
+            <p className="company-modal-subtitle">{item.description}</p>
+          </div>
+          <button type="button" className="icon-button" aria-label="Cerrar hallazgos de la pregunta" onClick={onClose}>×</button>
+        </header>
+        <div className="checklist-findings-modal-body">
+          <div className="checklist-findings-modal-summary" role="status"><strong>{findings.length}</strong><span>{findings.length === 1 ? 'hallazgo asociado' : 'hallazgos asociados'} exclusivamente a esta pregunta.</span></div>
+          {findings.length === 0 ? (
+            <div className="checklist-findings-empty"><span aria-hidden="true">✓</span><strong>No hay hallazgos asociados</strong><p>Los hallazgos de otras preguntas no se muestran en este contexto.</p></div>
+          ) : (
+            <div className="checklist-findings-list">
+              {findings.map((finding) => (
+                <article className="checklist-finding-card" key={finding.id}>
+                  <div className="checklist-finding-card-copy">
+                    <div className="checklist-finding-card-badges"><span className={`quality-finding-badge type ${finding.type.toLowerCase()}`}>{findingTypeLabels[finding.type]}</span><span className={`quality-finding-badge severity ${finding.severity.toLowerCase()}`}>{findingSeverityLabels[finding.severity]}</span><span className={`quality-finding-badge status ${finding.status.toLowerCase()}`}>{findingStatusLabels[finding.status]}</span></div>
+                    <h3>{finding.title}</h3>
+                    <p>{finding.description}</p>
+                  </div>
+                  <button type="button" className="button secondary small-button" onClick={() => onOpenFinding(finding.id)}>Abrir expediente</button>
+                </article>
+              ))}
+            </div>
+          )}
+          <div className="drawer-actions">
+            <button type="button" className="button secondary" onClick={onClose}>Cerrar</button>
+             {canWrite && canCreateFinding && <button type="button" className="button primary" onClick={onNewFinding}>Nuevo hallazgo</button>}
+          </div>
+        </div>
+      </section>
     </div>
   )
 }

@@ -8,13 +8,14 @@ import {
 
 export type ChecklistActivityContext = {
   activityId: string
-  activityTitle: string
+  activityLabel: string
   activityStatus: 'PLANNED' | 'IN_PROGRESS' | 'COMPLETED' | 'CANCELLED'
   processLabel: string | null
   mode: 'manual' | 'checky'
   dimension: AuditChecklistAIDimension | ''
   createdItemIds: string[]
   linkedItemIds: string[]
+  activityTitle?: string
 }
 
 type ProposalCard = { proposal: AuditChecklistAIProposal; context: AuditChecklistAIProposalContext }
@@ -57,7 +58,7 @@ export function ChecklistCheckyReview({ context, auditTitle, proposals, visibleP
       {context && <section className="quality-checklist-activity-context" aria-label="Contexto de actividad">
         <div className="quality-checklist-context-copy">
           <div className="quality-checklist-context-heading"><p className="detail-label">CONTEXTO DE ACTIVIDAD</p><h3>Preguntas solicitadas a Checky</h3></div>
-          <div className="quality-checklist-context-facts"><span><small>Actividad</small><strong>{context.activityTitle}</strong></span><span><small>Proceso vinculado</small><strong>{context.processLabel ?? 'Actividad general'}</strong></span></div>
+          <div className="quality-checklist-context-facts"><span><small>Actividad</small><strong>{context.activityLabel ?? context.activityTitle}</strong></span><span><small>Proceso vinculado</small><strong>{context.processLabel ?? 'Actividad general'}</strong></span></div>
           <div className="quality-checklist-context-generator">
             <label htmlFor={autoLink ? 'audit-plan-checky-dimension' : 'quality-checklist-context-dimension'}>Dimensión para Checky <span className="field-optional">Opcional</span>
               <select id={autoLink ? 'audit-plan-checky-dimension' : 'quality-checklist-context-dimension'} value={context.dimension} onChange={(event) => onDimensionChange(event.target.value as AuditChecklistAIDimension | '')} disabled={busy || aiGenerating || proposals.length > 0 || context.activityStatus !== 'IN_PROGRESS'}>

@@ -53,6 +53,27 @@ const reportEvaluationSchema = z.object({
   completedAt: nullableText,
 }).strict()
 
+const reportChecklistItemSchema = z.object({
+  id: z.string(),
+  description: z.string(),
+  criteria: z.string(),
+  result: z.string(),
+  observations: nullableText,
+  required: z.boolean(),
+}).strict()
+
+const reportActivitySchema = z.object({
+  id: z.string(),
+  type: z.string(),
+  status: z.string(),
+  scheduledStart: z.string(),
+  scheduledEnd: z.string(),
+  executionResult: nullableText,
+  executionObservations: nullableText,
+  process: z.object({ id: z.string(), code: nullableText, name: z.string() }).nullable().optional(),
+  checklistItems: z.array(reportChecklistItemSchema).optional(),
+}).strict()
+
 export const auditReportSnapshotSchema = z.object({
   schemaVersion: z.literal(1),
   generatedAt: z.string(),
@@ -86,34 +107,28 @@ export const auditReportSnapshotSchema = z.object({
       samplingMethod: nullableText,
       resources: nullableText,
       status: nullableText,
-      activities: z.array(z.object({
-        id: z.string(),
-        title: z.string(),
-        type: z.string(),
-        status: z.string(),
-        scheduledStart: z.string(),
-        scheduledEnd: z.string(),
-        executionResult: nullableText,
-        executionObservations: nullableText,
-      }).strict()),
+      activities: z.array(z.union([
+        reportActivitySchema.extend({ typeLabel: z.string(), description: nullableText }),
+        // Previously approved snapshots retain their original wording.
+        reportActivitySchema.extend({ title: z.string() }),
+      ])),
     }).strict().nullable(),
     checklists: z.array(z.object({
       id: z.string(),
       name: z.string(),
-      items: z.array(z.object({
-        id: z.string(),
-        description: z.string(),
-        criteria: z.string(),
-        result: z.string(),
-        observations: nullableText,
-        required: z.boolean(),
-      }).strict()),
+       items: z.array(reportChecklistItemSchema),
     }).strict()),
     results: z.object({
       checklistTotal: z.number().int(),
-      checklistEvaluated: z.number().int(),
-      conform: z.number().int(),
-      nonConform: z.number().int(),
+       checklistEvaluated: z.number().int(),
+       conform: z.number().int(),
+       nonConform: z.number().int(),
+       opportunity: z.number().int().optional(),
+       observation: z.number().int().optional(),
+       checklistNotApplicable: z.number().int().optional(),
+       checklistScored: z.number().int().optional(),
+       evaluationProgressPercent: z.number().int().min(0).max(100).optional(),
+       conformityPercent: z.number().int().min(0).max(100).optional(),
       findingsTotal: z.number().int(),
       findingsOpen: z.number().int(),
       ticketTotal: z.number().int().optional(),

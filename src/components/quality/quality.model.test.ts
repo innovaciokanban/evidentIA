@@ -8,8 +8,6 @@ import {
   auditChecklistAIContext,
   auditChecklistAIGenerationPayload,
   auditChecklistAIErrorMessage,
-  auditEvidenceActivityLinkErrorMessage,
-  auditEvidenceActivityLinkRequest,
   auditFindingActivityLinkErrorMessage,
   auditExecutionSummary,
   auditStatusLabels,
@@ -37,7 +35,6 @@ import {
   isAuditActionOverdue,
   isTerminalAudit,
   mergeAuditChecklistActivityItemIds,
-  mergeAuditEvidenceActivityIds,
   mergeAuditFindingActivityIds,
   pendingEfficacyFindings,
 } from './quality.model'
@@ -112,7 +109,7 @@ describe('quality.model', () => {
     expect(actionTransitions.IN_PROGRESS.map((item) => item.to)).toEqual(['COMPLETED', 'CANCELLED'])
     expect(actionTransitions.COMPLETED).toEqual([])
     expect(actionTransitions.CANCELLED).toEqual([])
-    expect(checklistResults).toEqual(['PENDING', 'CONFORM', 'NON_CONFORM', 'NOT_APPLICABLE'])
+    expect(checklistResults).toEqual(['PENDING', 'CONFORM', 'NON_CONFORM', 'OPPORTUNITY', 'OBSERVATION', 'NOT_APPLICABLE'])
     expect(checklistResultLabels.NON_CONFORM).toBe('No conforme')
   })
 
@@ -152,14 +149,7 @@ describe('quality.model', () => {
     expect(mergeAuditChecklistActivityItemIds(['item-existing', 'item-shared'], ['item-shared', 'item-created'])).toEqual(['item-existing', 'item-shared', 'item-created'])
     expect(mergeAuditFindingActivityIds(['finding-existing', 'finding-shared'], 'finding-shared')).toEqual(['finding-existing', 'finding-shared'])
     expect(mergeAuditFindingActivityIds(['finding-existing'], 'finding-created')).toEqual(['finding-existing', 'finding-created'])
-    expect(mergeAuditEvidenceActivityIds(['evidence-existing', 'evidence-shared'], 'evidence-shared')).toEqual(['evidence-existing', 'evidence-shared'])
-    expect(mergeAuditEvidenceActivityIds(['file-existing'], 'file-created')).toEqual(['file-existing', 'file-created'])
-    expect(auditEvidenceActivityLinkRequest('url', ['evidence-existing'], 'evidence-created')).toEqual({ endpoint: 'evidences', field: 'evidenceIds', ids: ['evidence-existing', 'evidence-created'] })
-    expect(auditEvidenceActivityLinkRequest('pdf', ['file-existing', 'file-created'], 'file-created')).toEqual({ endpoint: 'evidence-files', field: 'evidenceFileIds', ids: ['file-existing', 'file-created'] })
     expect(auditFindingActivityLinkErrorMessage(409, 'FINDING_LINKED_TO_ACTIVITY', 'A finding linked to an audit activity cannot be deleted', 'fallback')).toContain('ya está vinculado')
-    expect(auditEvidenceActivityLinkErrorMessage(409, 'EVIDENCE_LINKED_TO_ACTIVITY', 'Evidence linked to an audit activity cannot be deleted', 'fallback')).toContain('vínculos históricos')
-    expect(auditEvidenceActivityLinkErrorMessage(409, 'EVIDENCE_FILE_LINKED_TO_ACTIVITY', 'Evidence file linked to an audit activity cannot be deleted', 'fallback')).toContain('archivo')
-    expect(auditEvidenceActivityLinkErrorMessage(409, undefined, 'Resources can only be linked while the activity is in progress', 'fallback')).toContain('nuevos vínculos')
     expect(checklistCriteriaFromAIProposal({ expectedEvidence: 'Registro firmado.', source: 'Procedimiento vigente', dimension: 'COMPLIANCE' })).toContain('Origen: Checky')
   })
 

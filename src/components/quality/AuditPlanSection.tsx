@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent, KeyboardEvent } from 'react'
 import { api, ApiError } from '../../api'
 import type { Audit, AuditPlan, AuditPlanActivity, AuditPlanApproval, AuditPlanApprovalPerson, AuditPlanResponse, AuditTeamMember, AuditTeamResponse, Process } from '../../types'
@@ -33,7 +33,7 @@ import {
 import { friendlyPlanError } from './audit-plan-errors'
 import { formatAuditPlannedPeriod, type QualityUser } from './quality.model'
 import { ActivityAuditorSummary, ActivityEditorWithAuditors } from './AuditPlanActivityAssignment'
-import { AuditPlanActivityExecution } from './AuditPlanActivityExecution'
+import { AuditPlanActivityExecution, AuditPlanFindingCard } from './AuditPlanActivityExecution'
 import { FileCheckIcon, InfoIcon, SendIcon } from '../processes/ProcessIcons'
 
 const dateFormatter = new Intl.DateTimeFormat('es-CO', { dateStyle: 'medium' })
@@ -53,16 +53,15 @@ type AuditPlanSectionProps = {
   readOnly: boolean
   onNotice: (message: string) => void
   onNavigationChanged?: () => void
-  onOpenTeam: () => void
   onOpenChecklistItem: (itemId: string) => void
   onCreateChecklistItem: (activity: AuditPlanActivity, onLinked?: (plan: AuditPlan) => void) => void
   onRequestChecklistProposals: (activity: AuditPlanActivity, onLinked?: (plan: AuditPlan) => void) => void
-  onCreateFinding: (activity: AuditPlanActivity) => void
+  onCreateFinding: (activity: AuditPlanActivity, itemId?: string) => void
+  onOpenChecklistFindings: (itemId: string) => void
   onOpenFinding: (findingId: string) => void
-  onOpenEvidence?: (kind: 'url' | 'pdf', evidenceId: string) => void
 }
 
-export function AuditPlanSection({ audit, users, processes, canWrite, currentUserId, readOnly, onNotice, onNavigationChanged, onOpenTeam, onOpenChecklistItem, onCreateChecklistItem, onRequestChecklistProposals, onCreateFinding, onOpenFinding, onOpenEvidence }: AuditPlanSectionProps) {
+export function AuditPlanSection({ audit, users, processes, canWrite, currentUserId, readOnly, onNotice, onNavigationChanged, onOpenChecklistItem, onCreateChecklistItem, onRequestChecklistProposals, onCreateFinding, onOpenChecklistFindings, onOpenFinding }: AuditPlanSectionProps) {
   const [plan, setPlan] = useState<AuditPlan | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
@@ -89,6 +88,8 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
   const [activityDraft, setActivityDraft] = useState<AuditPlanActivityDraft>(emptyAuditPlanActivityDraft)
   const [activitySaving, setActivitySaving] = useState(false)
   const [activityError, setActivityError] = useState('')
+  const [expandedActivityId, setExpandedActivityId] = useState<string | null>(null)
+  const [dirtyExecutionIds, setDirtyExecutionIds] = useState<Set<string>>(new Set())
 
   const loadPlan = useCallback(async () => {
     setLoading(true)
@@ -138,6 +139,8 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
   const completedActivities = agenda.filter((activity) => activity.status === 'COMPLETED').length
   const agendaProgress = agenda.length > 0 ? Math.round((completedActivities / agenda.length) * 100) : 0
   const completion = plan?.completion ?? plan?.completionSummary ?? null
+  const linkedFindingIds = useMemo(() => new Set(agenda.flatMap((activity) => (activity.resources?.findings ?? []).map((finding) => finding.id))), [agenda])
+  const unlinkedFindings = useMemo(() => audit.findings.filter((finding) => !linkedFindingIds.has(finding.id)), [audit.findings, linkedFindingIds])
 
   function updatePlan(nextPlan: AuditPlan) {
     setPlan(nextPlan)
@@ -332,7 +335,6 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
     const existingActivityIds = new Set(plan.activities.map((activity) => activity.id))
     const payload = {
       type: activityDraft.type,
-      title: activityDraft.title.trim(),
       description: activityDraft.description.trim() || null,
       scheduledStart: toIsoDateTime(activityDraft.scheduledStart),
       scheduledEnd: toIsoDateTime(activityDraft.scheduledEnd),
@@ -378,7 +380,7 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
     if (activitySaving) return
     const confirmed = await askConfirm({
       title: 'Retirar actividad',
-      message: `Se retirará «${activity.title}» de la agenda. La acción conserva la trazabilidad del plan.`,
+      message: `Se retirará ${auditPlanActivityTypeLabels[activity.type]} de la agenda. La acción conserva la trazabilidad del plan.`,
       confirmLabel: 'Retirar actividad',
       variant: 'danger',
     })
@@ -395,6 +397,26 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
     } finally {
       setActivitySaving(false)
     }
+  }
+
+  async function toggleActivityExecution(activityId: string) {
+    if (expandedActivityId === activityId) {
+      if (dirtyExecutionIds.has(activityId) && !(await askConfirm({
+        title: 'Cerrar ejecución sin guardar',
+        message: 'Hay cambios de ejecución sin guardar. Si cierras esta actividad se perderán.',
+        confirmLabel: 'Cerrar sin guardar',
+        variant: 'danger',
+      }))) return
+      setExpandedActivityId(null)
+      return
+    }
+    if (expandedActivityId && dirtyExecutionIds.has(expandedActivityId) && !(await askConfirm({
+      title: 'Cambiar de actividad',
+      message: 'La actividad abierta tiene cambios de ejecución sin guardar. Si continúas se perderán.',
+      confirmLabel: 'Cambiar sin guardar',
+      variant: 'danger',
+    }))) return
+    setExpandedActivityId(activityId)
   }
 
   return (
@@ -466,19 +488,68 @@ export function AuditPlanSection({ audit, users, processes, canWrite, currentUse
             </header>
             {agenda.length === 0 ? (
               <div className="audit-plan-agenda-empty" role="status"><strong>Agenda vacía</strong><p>Añade al menos una actividad para poder marcar el plan como listo.</p>{canEditPlan && <button type="button" className="button secondary" onClick={openNewActivity}>Añadir primera actividad</button>}</div>
-            ) : (
-               <div className="audit-plan-activity-list">{agenda.map((activity) => <div className="audit-plan-activity-item" key={activity.id}><ActivityCard activity={activity} canEdit={Boolean(canEditPlan)} busy={activitySaving} onEdit={() => openExistingActivity(activity)} onRemove={() => void removeActivity(activity)} /><ActivityAuditorSummary auditors={activity.auditors ?? []} /><AuditPlanActivityExecution key={activity.id} audit={audit} plan={plan} activity={activity} canWrite={canWrite} readOnly={readOnly} onUpdated={updatePlan} onNotice={onNotice} onOpenChecklistItem={onOpenChecklistItem} onCreateChecklistItem={(selectedActivity) => onCreateChecklistItem(selectedActivity, updatePlan)} onRequestChecklistProposals={(selectedActivity) => onRequestChecklistProposals(selectedActivity, updatePlan)} onCreateFinding={onCreateFinding} onOpenFinding={onOpenFinding} onOpenEvidence={onOpenEvidence} /></div>)}</div>
-            )}
-            {retiredActivities.length > 0 && <details className="audit-plan-retired"><summary>Actividades retiradas ({retiredActivities.length})</summary><ul>{retiredActivities.map((activity) => <li key={activity.id}><strong>{activity.title}</strong><span>{formatDate(activity.scheduledStart)}</span><span>{auditPlanActivityStatusLabels[activity.status]}</span></li>)}</ul></details>}
+             ) : (
+               <div className="audit-plan-agenda-table-wrap">
+                 <table className="audit-plan-agenda-table">
+                   <thead><tr><th>Horario</th><th>Tipo de actividad</th><th>Proceso</th><th>Responsable</th><th>Modalidad / lugar</th><th>Estado</th><th><span className="sr-only">Acciones</span></th></tr></thead>
+                   <tbody>
+                     {agenda.map((activity, index) => {
+                       const dateKey = new Date(activity.scheduledStart).toISOString().slice(0, 10)
+                       const previousDateKey = index > 0 ? new Date(agenda[index - 1].scheduledStart).toISOString().slice(0, 10) : null
+                       const expanded = expandedActivityId === activity.id
+                       return <Fragment key={activity.id}>
+                         {dateKey !== previousDateKey && <tr className="audit-plan-agenda-date-row" key={`${activity.id}-date`}><th colSpan={7}>{formatDate(activity.scheduledStart)}</th></tr>}
+                         <tr className={`audit-plan-agenda-row${expanded ? ' is-expanded' : ''}`} key={activity.id}>
+                           <td data-label="Horario"><strong>{formatTime(activity.scheduledStart)}</strong><span>{formatTime(activity.scheduledEnd)}</span></td>
+                           <td data-label="Tipo de actividad"><strong>{auditPlanActivityTypeLabels[activity.type]}</strong>{activity.description && <small>{activity.description}</small>}</td>
+                           <td data-label="Proceso">{activity.process ? <><strong>{activity.process.code ?? 'Sin código'}</strong><span>{activity.process.name}</span></> : <span>Actividad general</span>}</td>
+                           <td data-label="Responsable">{activity.responsible?.name ?? 'Sin asignar'}</td>
+                           <td data-label="Modalidad / lugar">{activity.location ?? 'Sin especificar'}</td>
+                           <td data-label="Estado"><span className={`badge audit-plan-activity-status ${activity.status.toLowerCase()}`}>{auditPlanActivityStatusLabels[activity.status]}</span></td>
+                           <td data-label="Acciones"><div className="audit-plan-agenda-row-actions"><button type="button" className="button primary small-button" onClick={() => void toggleActivityExecution(activity.id)} aria-expanded={expanded}>{expanded ? 'Cerrar' : 'Gestionar'}</button>{canEditPlan && <><button type="button" className="text-button" onClick={() => openExistingActivity(activity)} disabled={activitySaving}>Editar</button><button type="button" className="text-button is-danger" onClick={() => void removeActivity(activity)} disabled={activitySaving}>Retirar</button></>}</div></td>
+                         </tr>
+                          {expanded && <tr className="audit-plan-agenda-detail-row" key={`${activity.id}-detail`}><td colSpan={7}><ActivityAuditorSummary auditors={activity.auditors ?? []} /><AuditPlanActivityExecution audit={audit} plan={plan} activity={activity} canWrite={canWrite} readOnly={readOnly} onUpdated={updatePlan} onNotice={onNotice} onDirtyChange={(dirty) => setDirtyExecutionIds((current) => { const next = new Set(current); if (dirty) next.add(activity.id); else next.delete(activity.id); return next })} onOpenChecklistItem={onOpenChecklistItem} onCreateChecklistItem={(selectedActivity) => onCreateChecklistItem(selectedActivity, updatePlan)} onRequestChecklistProposals={(selectedActivity) => onRequestChecklistProposals(selectedActivity, updatePlan)} onCreateFinding={onCreateFinding} onOpenChecklistFindings={onOpenChecklistFindings} onOpenFinding={onOpenFinding} /></td></tr>}
+                       </Fragment>
+                     })}
+                   </tbody>
+                 </table>
+               </div>
+             )}
+            {retiredActivities.length > 0 && <details className="audit-plan-retired"><summary>Actividades retiradas ({retiredActivities.length})</summary><ul>{retiredActivities.map((activity) => <li key={activity.id}><strong>{auditPlanActivityTypeLabels[activity.type]}</strong><span>{formatDate(activity.scheduledStart)}</span><span>{auditPlanActivityStatusLabels[activity.status]}</span></li>)}</ul></details>}
           </section>
 
+          {unlinkedFindings.length > 0 && <section className="panel audit-plan-unlinked-findings" aria-labelledby="audit-plan-unlinked-findings-title">
+            <header className="audit-plan-section-header">
+              <div><p className="detail-label">TRAZABILIDAD CONSERVADA</p><h2 id="audit-plan-unlinked-findings-title">Hallazgos sin actividad vinculada</h2><p className="muted">Estos hallazgos permanecen disponibles aunque todavía no estén asociados a una actividad de la agenda.</p></div>
+              <span className="audit-plan-resource-count">{unlinkedFindings.length}</span>
+            </header>
+            <div className="audit-findings-grid">{unlinkedFindings.map((finding) => <AuditPlanFindingCard key={finding.id} finding={finding} onOpenFinding={onOpenFinding} />)}</div>
+          </section>}
+
           <section className="panel audit-plan-independence" aria-labelledby="audit-plan-independence-title">
-            <header className="audit-plan-section-header"><div><p className="detail-label">SALVAGUARDA</p><h2 id="audit-plan-independence-title">Control de independencia</h2><p className="muted">Mitigado documenta una salvaguarda; no equivale a Sin conflicto.</p></div><button type="button" className="button secondary" onClick={onOpenTeam}>Revisar equipo auditor</button></header>
+            <header className="audit-plan-independence-header">
+              <div className="audit-plan-independence-heading">
+                <span className="audit-plan-independence-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3 20 6v5c0 4.8-3.2 8.1-8 10-4.8-1.9-8-5.2-8-10V6l8-3Z" /><path d="m8.5 12 2.2 2.2 4.8-5" /></svg></span>
+                <div>
+                  <p className="detail-label">SALVAGUARDA</p>
+                  <h2 id="audit-plan-independence-title">Control de independencia</h2>
+                  <p className="muted">Mitigado documenta una salvaguarda; no equivale a Sin conflicto.</p>
+                </div>
+              </div>
+            </header>
             {teamLoading ? <div className="audit-plan-inline-state"><span className="loader" />Cargando independencia…</div> : teamError ? <div className="audit-plan-inline-state audit-plan-inline-error" role="alert"><span>{teamError}</span><button type="button" className="button secondary small-button" onClick={() => void loadTeam()}>Reintentar</button></div> : (
               <>
-                <div className={`audit-plan-independence-summary ${summary.conflicts > 0 ? 'is-conflict' : summary.pending > 0 ? 'is-pending' : summary.mitigated > 0 ? 'is-mitigated' : 'is-clear'}`} role="status"><strong>{independenceSummaryLabel(members)}</strong><span>{summary.total} {summary.total === 1 ? 'integrante activo' : 'integrantes activos'} · {summary.leaders ? 'líder asignado' : 'sin líder'}</span></div>
-                <div className="audit-plan-independence-metrics"><div><strong>{summary.clear}</strong><span>Sin conflicto</span></div><div className={summary.mitigated > 0 ? 'is-mitigated' : ''}><strong>{summary.mitigated}</strong><span>Mitigados</span></div><div className={summary.pending > 0 ? 'is-pending' : ''}><strong>{summary.pending}</strong><span>Pendientes</span></div><div className={summary.conflicts > 0 ? 'is-conflict' : ''}><strong>{summary.conflicts}</strong><span>Conflictos</span></div></div>
-                {members.length === 0 ? <p className="audit-plan-independence-empty">No hay integrantes activos asignados a esta auditoría.</p> : <div className="audit-plan-member-list">{members.map((member) => <article key={member.id} className={`audit-plan-member-card ${independenceStatusClass(member.independenceStatus)}`}><div><strong>{member.auditor.name}</strong><span>{auditTeamRoleLabels[member.role]} · {member.auditor.type === 'INTERNAL' ? 'Interno' : 'Externo'}</span></div><span className={`audit-plan-independence-badge ${independenceStatusClass(member.independenceStatus)}`}>{independenceStatusLabels[member.independenceStatus]}</span>{member.conflictDescription && <p><strong>Conflicto:</strong> {member.conflictDescription}</p>}{member.mitigationMeasures && <p><strong>Mitigación:</strong> {member.mitigationMeasures}</p>}</article>)}</div>}
+                <div className={`audit-plan-independence-summary ${summary.conflicts > 0 ? 'is-conflict' : summary.pending > 0 ? 'is-pending' : summary.mitigated > 0 ? 'is-mitigated' : 'is-clear'}`} role="status" aria-live="polite">
+                  <div><span className="audit-plan-independence-summary-label">Estado general</span><strong>{independenceSummaryLabel(members)}</strong></div>
+                  <span>{summary.total} {summary.total === 1 ? 'integrante activo' : 'integrantes activos'} · {summary.leaders ? `${summary.leaders} ${summary.leaders === 1 ? 'líder asignado' : 'líderes asignados'}` : 'sin líder'}</span>
+                </div>
+                <div className="audit-plan-independence-metrics" aria-label="Resumen de independencia">
+                  <div className="is-clear"><strong>{summary.clear}</strong><span>Sin conflicto</span></div>
+                  <div className="is-mitigated"><strong>{summary.mitigated}</strong><span>Mitigados</span></div>
+                  <div className="is-pending"><strong>{summary.pending}</strong><span>Pendientes</span></div>
+                  <div className="is-conflict"><strong>{summary.conflicts}</strong><span>Conflictos</span></div>
+                </div>
+                {members.length === 0 ? <p className="audit-plan-independence-empty">No hay integrantes activos asignados a esta auditoría.</p> : <div className="audit-plan-member-list">{members.map((member) => <article key={member.id} className={`audit-plan-member-card ${independenceStatusClass(member.independenceStatus)}`}><div className="audit-plan-member-card-heading"><div><strong>{member.auditor.name}</strong><span>{auditTeamRoleLabels[member.role]} · {member.auditor.type === 'INTERNAL' ? 'Interno' : 'Externo'}</span></div><span className={`audit-plan-independence-badge ${independenceStatusClass(member.independenceStatus)}`}>{independenceStatusLabels[member.independenceStatus]}</span></div>{member.conflictDescription && <p><strong>Conflicto:</strong> {member.conflictDescription}</p>}{member.mitigationMeasures && <p><strong>Mitigación:</strong> {member.mitigationMeasures}</p>}</article>)}</div>}
               </>
             )}
           </section>
@@ -709,10 +780,10 @@ export function ActivityCard({ activity: sourceActivity, canEdit, busy, onEdit, 
     notes: activityNotesWithoutCustomProcess(sourceActivity.notes),
     process: sourceActivity.process ?? (customProcess ? { id: otherProcessOption, name: customProcess, code: null, companyId: '' } : null),
   } : sourceActivity
-  return <article className="audit-plan-activity-card"><div className="audit-plan-activity-time"><strong>{formatTime(activity.scheduledStart)}</strong><span>{formatTime(activity.scheduledEnd)}</span><small>{formatDate(activity.scheduledStart)}</small></div><div className="audit-plan-activity-body"><div className="audit-plan-activity-heading"><div><span className="audit-plan-activity-type">{auditPlanActivityTypeLabels[activity.type]}</span><h3>{activity.title}</h3></div><span className={`badge audit-plan-activity-status ${activity.status.toLowerCase()}`}>{auditPlanActivityStatusLabels[activity.status]}</span></div>{activity.description && <p>{activity.description}</p>}<div className="audit-plan-activity-meta"><span><small>Proceso</small><strong>{activity.process ? `${activity.process.code ?? 'Sin código'} · ${activity.process.name}` : 'Actividad general'}</strong></span><span><small>Responsable</small><strong>{activity.responsible?.name ?? 'Sin asignar'}</strong></span>{activity.location && <span><small>Modalidad / lugar</small><strong>{activity.location}</strong></span>}</div>{activity.notes && <p className="audit-plan-activity-note">{activity.notes}</p>}{canEdit && <div className="audit-plan-activity-actions"><button type="button" className="button secondary small-button" onClick={onEdit} disabled={busy}>Editar</button><button type="button" className="button danger small-button" onClick={onRemove} disabled={busy}>Retirar</button></div>}</div></article>
+  return <article className="audit-plan-activity-card"><div className="audit-plan-activity-time"><strong>{formatTime(activity.scheduledStart)}</strong><span>{formatTime(activity.scheduledEnd)}</span><small>{formatDate(activity.scheduledStart)}</small></div><div className="audit-plan-activity-body"><div className="audit-plan-activity-heading"><div><span className="audit-plan-activity-type">{auditPlanActivityTypeLabels[activity.type]}</span><h3>{auditPlanActivityTypeLabels[activity.type]}</h3></div><span className={`badge audit-plan-activity-status ${activity.status.toLowerCase()}`}>{auditPlanActivityStatusLabels[activity.status]}</span></div>{activity.description && <p>{activity.description}</p>}<div className="audit-plan-activity-meta"><span><small>Proceso</small><strong>{activity.process ? `${activity.process.code ?? 'Sin código'} · ${activity.process.name}` : 'Actividad general'}</strong></span><span><small>Responsable</small><strong>{activity.responsible?.name ?? 'Sin asignar'}</strong></span>{activity.location && <span><small>Modalidad / lugar</small><strong>{activity.location}</strong></span>}</div>{activity.notes && <p className="audit-plan-activity-note">{activity.notes}</p>}{canEdit && <div className="audit-plan-activity-actions"><button type="button" className="button secondary small-button" onClick={onEdit} disabled={busy}>Editar</button><button type="button" className="button danger small-button" onClick={onRemove} disabled={busy}>Retirar</button></div>}</div></article>
 }
 
 function ActivityEditor({ draft, users, processes, saving, error, editing, onChange, onSubmit, onClose }: { draft: AuditPlanActivityDraft; users: QualityUser[]; processes: Process[]; saving: boolean; error: string; editing: boolean; onChange: (draft: AuditPlanActivityDraft) => void; onSubmit: (event: FormEvent<HTMLFormElement>) => void; onClose: () => void }) {
   if (Object.prototype.hasOwnProperty.call(draft, 'locationMode')) return <ActivityEditorWithAuditors draft={draft} users={users} processes={processes} members={[]} saving={saving} error={error} editing={editing} onChange={onChange} onSubmit={onSubmit} onClose={onClose} />
-  return <div className="drawer-backdrop centered-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><form className="drawer centered-modal company-modal quality-plan-activity-modal" onSubmit={onSubmit} role="dialog" aria-modal="true" aria-labelledby="audit-plan-activity-title"><div className="company-modal-header"><div className="company-modal-icon" aria-hidden="true">◷</div><div className="company-modal-title"><p className="eyebrow">{editing ? 'EDITAR AGENDA' : 'NUEVA ACTIVIDAD'}</p><h2 id="audit-plan-activity-title">{editing ? 'Editar actividad' : 'Añadir actividad'}</h2><p className="company-modal-subtitle">Programa un momento concreto de la auditoría. El backend validará fechas, responsable, proceso y solapamientos.</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}>×</button></div><div className="quality-plan-activity-body"><div className="form-grid"><label>Tipo<select value={draft.type} onChange={(event) => onChange({ ...draft, type: event.target.value as AuditPlanActivityDraft['type'] })}>{(Object.keys(auditPlanActivityTypeLabels) as AuditPlanActivityDraft['type'][]).map((type) => <option key={type} value={type}>{auditPlanActivityTypeLabels[type]}</option>)}</select></label><label>Título<input value={draft.title} onChange={(event) => onChange({ ...draft, title: event.target.value })} minLength={3} maxLength={200} required autoFocus /></label></div><div className="form-grid"><label>Inicio<input type="datetime-local" value={draft.scheduledStart} onChange={(event) => onChange({ ...draft, scheduledStart: event.target.value })} required /></label><label>Fin<input type="datetime-local" value={draft.scheduledEnd} onChange={(event) => onChange({ ...draft, scheduledEnd: event.target.value })} required /></label></div><div className="form-grid"><label>Proceso vinculado<select value={draft.processId} onChange={(event) => onChange({ ...draft, processId: event.target.value })}><option value="">Actividad general</option>{processes.map((process) => <option key={process.id} value={process.id}>{process.code ?? 'Sin código'} · {process.name}</option>)}</select></label><label>Responsable<select value={draft.responsibleId} onChange={(event) => onChange({ ...draft, responsibleId: event.target.value })}><option value="">Sin asignar</option>{users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select></label></div><label>Descripción<textarea value={draft.description} onChange={(event) => onChange({ ...draft, description: event.target.value })} maxLength={5000} rows={3} /></label><label>Modalidad o lugar<input value={draft.location} onChange={(event) => onChange({ ...draft, location: event.target.value })} maxLength={500} placeholder="Ej. Presencial · Planta principal" /></label><label>Notas<textarea value={draft.notes} onChange={(event) => onChange({ ...draft, notes: event.target.value })} maxLength={5000} rows={2} /></label>{error && <p className="form-error" role="alert">{error}</p>}</div><div className="drawer-actions"><button type="button" className="button secondary" onClick={onClose} disabled={saving}>Cancelar</button><button type="submit" className="button primary" disabled={saving}>{saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Añadir actividad'}</button></div></form></div>
+  return <div className="drawer-backdrop centered-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><form className="drawer centered-modal company-modal quality-plan-activity-modal" onSubmit={onSubmit} role="dialog" aria-modal="true" aria-labelledby="audit-plan-activity-title"><div className="company-modal-header"><div className="company-modal-icon" aria-hidden="true">◷</div><div className="company-modal-title"><p className="eyebrow">{editing ? 'EDITAR AGENDA' : 'NUEVA ACTIVIDAD'}</p><h2 id="audit-plan-activity-title">{editing ? 'Editar actividad' : 'Añadir actividad'}</h2><p className="company-modal-subtitle">Programa un momento concreto de la auditoría. El backend validará fechas, responsable, proceso y solapamientos.</p></div><button type="button" className="icon-button" aria-label="Cerrar" onClick={onClose}>×</button></div><div className="quality-plan-activity-body"><div className="form-grid"><label>Tipo<select value={draft.type} onChange={(event) => onChange({ ...draft, type: event.target.value as AuditPlanActivityDraft['type'] })}>{(Object.keys(auditPlanActivityTypeLabels) as AuditPlanActivityDraft['type'][]).map((type) => <option key={type} value={type}>{auditPlanActivityTypeLabels[type]}</option>)}</select></label></div><div className="form-grid"><label>Inicio<input type="datetime-local" value={draft.scheduledStart} onChange={(event) => onChange({ ...draft, scheduledStart: event.target.value })} required /></label><label>Fin<input type="datetime-local" value={draft.scheduledEnd} onChange={(event) => onChange({ ...draft, scheduledEnd: event.target.value })} required /></label></div><div className="form-grid"><label>Proceso vinculado<select value={draft.processId} onChange={(event) => onChange({ ...draft, processId: event.target.value })}><option value="">Actividad general</option>{processes.map((process) => <option key={process.id} value={process.id}>{process.code ?? 'Sin código'} · {process.name}</option>)}</select></label><label>Responsable<select value={draft.responsibleId} onChange={(event) => onChange({ ...draft, responsibleId: event.target.value })}><option value="">Sin asignar</option>{users.map((user) => <option key={user.id} value={user.id}>{user.name}</option>)}</select></label></div><label>Descripción<textarea value={draft.description} onChange={(event) => onChange({ ...draft, description: event.target.value })} maxLength={5000} rows={3} /></label><label>Modalidad o lugar<input value={draft.location} onChange={(event) => onChange({ ...draft, location: event.target.value })} maxLength={500} placeholder="Ej. Presencial · Planta principal" /></label><label>Notas<textarea value={draft.notes} onChange={(event) => onChange({ ...draft, notes: event.target.value })} maxLength={5000} rows={2} /></label>{error && <p className="form-error" role="alert">{error}</p>}</div><div className="drawer-actions"><button type="button" className="button secondary" onClick={onClose} disabled={saving}>Cancelar</button><button type="submit" className="button primary" disabled={saving}>{saving ? 'Guardando…' : editing ? 'Guardar cambios' : 'Añadir actividad'}</button></div></form></div>
 }

@@ -1,3 +1,4 @@
+import { auditPlanActivityTypeLabels } from './audit-plan-activity-labels.js'
 import type { Application, NextFunction, Request, RequestHandler, Response } from 'express'
 import { AuditEventType, Prisma, type PrismaClient } from '@prisma/client'
 import { createNotificationIfAbsent } from './notifications.js'
@@ -51,7 +52,7 @@ const planInclude = {
         checklistItemLinks: {
           where: { isActive: true },
           orderBy: { linkedAt: 'asc' as const },
-          include: { item: { select: { id: true, checklistId: true, description: true, result: true } } },
+           include: { item: { select: { id: true, checklistId: true, description: true, criteria: true, result: true, observations: true, required: true, position: true } } },
         },
         evidenceLinks: {
           where: { isActive: true },
@@ -244,9 +245,9 @@ const assertNoActivityOverlap = async (db: AuditPlanDb, planId: string, start: D
       scheduledStart: { lt: end },
       scheduledEnd: { gt: start },
     },
-    select: { id: true, title: true },
+    select: { id: true, type: true },
   })
-  if (overlap) throw new AuditPlanError(409, `Activity overlaps with "${overlap.title}"`)
+  if (overlap) throw new AuditPlanError(409, `Activity overlaps with "${auditPlanActivityTypeLabels[overlap.type]}"`)
 }
 
 const assertPlanReady = async (db: AuditPlanDb, audit: AuditContext, plan: PlanWithRelations) => {
@@ -255,15 +256,15 @@ const assertPlanReady = async (db: AuditPlanDb, audit: AuditContext, plan: PlanW
   const warnings: string[] = []
   for (const activity of activities) {
     const assignments = activity.auditorAssignments ?? []
-    if (assignments.length === 0) throw new AuditPlanError(409, `Activity "${activity.title}" needs at least one active audit team member`)
+    if (assignments.length === 0) throw new AuditPlanError(409, `Activity "${auditPlanActivityTypeLabels[activity.type]}" needs at least one active audit team member`)
     for (const assignment of assignments) {
       const member = assignment.auditTeamMember
-      if (!member.isActive) throw new AuditPlanError(409, `Activity "${activity.title}" has a retired audit team member assigned`)
+      if (!member.isActive) throw new AuditPlanError(409, `Activity "${auditPlanActivityTypeLabels[activity.type]}" has a retired audit team member assigned`)
       if (member.independenceStatus === 'PENDING' || member.independenceStatus === 'CONFLICT') {
-        throw new AuditPlanError(409, `Activity "${activity.title}" has an audit team member with unresolved independence`)
+        throw new AuditPlanError(409, `Activity "${auditPlanActivityTypeLabels[activity.type]}" has an audit team member with unresolved independence`)
       }
       if (member.independenceStatus === 'MITIGATED') {
-        warnings.push(`Actividad "${activity.title}": ${member.auditor.name} está Mitigado. Medidas: ${member.mitigationMeasures?.trim() || 'sin medidas registradas'}. Requiere revisión profesional.`)
+        warnings.push(`Actividad "${auditPlanActivityTypeLabels[activity.type]}": ${member.auditor.name} está Mitigado. Medidas: ${member.mitigationMeasures?.trim() || 'sin medidas registradas'}. Requiere revisión profesional.`)
       }
     }
   }
@@ -309,7 +310,6 @@ const planView = (plan: PlanWithRelations, completion?: AuditPlanCompletionSumma
     auditPlanId: activity.auditPlanId,
     position: activity.position,
     type: activity.type,
-    title: activity.title,
     description: activity.description,
     scheduledStart: activity.scheduledStart,
     scheduledEnd: activity.scheduledEnd,
@@ -371,7 +371,7 @@ const writeResourceLinkEvents = async (
   db: AuditPlanDb,
   auditId: string,
   planId: string,
-  activity: { id: string; title: string },
+  activity: { id: string; type: keyof typeof auditPlanActivityTypeLabels },
   request: Request,
   resource: string,
   changes: { addedIds: string[]; removedIds: string[] },
@@ -380,7 +380,7 @@ const writeResourceLinkEvents = async (
     await writeAuditEvent(db, {
       auditId,
       eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_RESOURCE_LINKED,
-      summary: `Recursos vinculados a la actividad: ${activity.title}`,
+      summary: `Recursos vinculados a la actividad: ${auditPlanActivityTypeLabels[activity.type]}`,
       actor: request.user,
       changes: [{ field: resource, previousValue: null, newValue: changes.addedIds }],
       metadata: { planId, activityId: activity.id, resource, resourceIds: changes.addedIds },
@@ -390,7 +390,7 @@ const writeResourceLinkEvents = async (
     await writeAuditEvent(db, {
       auditId,
       eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_RESOURCE_UNLINKED,
-      summary: `Recursos desvinculados de la actividad: ${activity.title}`,
+      summary: `Recursos desvinculados de la actividad: ${auditPlanActivityTypeLabels[activity.type]}`,
       actor: request.user,
       changes: [{ field: resource, previousValue: changes.removedIds, newValue: null }],
       metadata: { planId, activityId: activity.id, resource, resourceIds: changes.removedIds },
@@ -757,7 +757,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_CREATED,
-        summary: `Actividad de agenda creada: ${parsed.data.title}`,
+        summary: `Actividad de agenda creada: ${auditPlanActivityTypeLabels[createdActivity.type]}`,
         actor: request.user,
         metadata: { planId: existingPlan.id, activityId: createdActivity.id },
       })
@@ -796,7 +796,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_UPDATED,
-        summary: `Actividad de agenda actualizada: ${updatedActivity.title}`,
+        summary: `Actividad de agenda actualizada: ${auditPlanActivityTypeLabels[updatedActivity.type]}`,
         actor: request.user,
         changes: Object.keys(parsed.data).map((field) => ({ field })),
         metadata: { planId: existingPlan.id, activityId: existing.id },
@@ -882,7 +882,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_DELETED,
-        summary: `Actividad de agenda eliminada: ${activity.title}`,
+        summary: `Actividad de agenda eliminada: ${auditPlanActivityTypeLabels[activity.type]}`,
         actor: request.user,
         metadata: { planId: existingPlan.id, activityId: activity.id },
       })
@@ -912,7 +912,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_EXECUTION_STARTED,
-        summary: `Ejecución iniciada: ${activity.title}`,
+        summary: `Ejecución iniciada: ${auditPlanActivityTypeLabels[activity.type]}`,
         actor: request.user,
         changes: [
           { field: 'status', previousValue: activity.status, newValue: 'IN_PROGRESS' },
@@ -949,7 +949,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
         await writeAuditEvent(tx, {
           auditId: audit.id,
           eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_EXECUTION_UPDATED,
-          summary: `Ejecución actualizada: ${activity.title}`,
+          summary: `Ejecución actualizada: ${auditPlanActivityTypeLabels[activity.type]}`,
           actor: request.user,
           changes,
           metadata: { planId: existingPlan.id, activityId: activity.id },
@@ -961,7 +961,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
   }))
 
   app.post('/api/audits/:auditId/plan/activities/:activityId/execution/complete', authMiddleware, adminMiddleware, route(async (request, response) => {
-    const parsed = auditActivityExecutionCompleteSchema.safeParse(request.body)
+    const parsed = auditActivityExecutionCompleteSchema.safeParse(request.body ?? {})
     if (!parsed.success) {
       response.status(400).json({ error: 'Invalid activity execution completion data', details: parsed.error.issues })
       return
@@ -977,12 +977,18 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       warnings = assertExecutionTeam(audit, activity)
       const actualEnd = new Date()
       if (actualEnd <= activity.actualStart) throw new AuditPlanError(409, 'Activity end must be after its actual start')
+      const changes: Array<Record<string, unknown>> = [
+        { field: 'status', previousValue: activity.status, newValue: 'COMPLETED' },
+        ...(parsed.data.executionResult !== undefined && parsed.data.executionResult !== activity.executionResult ? [{ field: 'executionResult', previousValue: activity.executionResult, newValue: parsed.data.executionResult }] : []),
+        ...(parsed.data.executionObservations !== undefined && parsed.data.executionObservations !== activity.executionObservations ? [{ field: 'executionObservations', previousValue: activity.executionObservations, newValue: parsed.data.executionObservations }] : []),
+        { field: 'actualEnd', previousValue: null, newValue: actualEnd.toISOString() },
+      ]
       await tx.auditPlanActivity.update({
         where: { id: activity.id },
         data: {
           status: 'COMPLETED',
           actualEnd,
-          executionResult: parsed.data.executionResult,
+          ...(parsed.data.executionResult !== undefined ? { executionResult: parsed.data.executionResult } : {}),
           ...(parsed.data.executionObservations !== undefined ? { executionObservations: parsed.data.executionObservations } : {}),
           completedById: request.user?.id ?? null,
         },
@@ -990,14 +996,9 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_EXECUTION_COMPLETED,
-        summary: `Ejecución completada: ${activity.title}`,
+        summary: `Ejecución completada: ${auditPlanActivityTypeLabels[activity.type]}`,
         actor: request.user,
-        changes: [
-          { field: 'status', previousValue: activity.status, newValue: 'COMPLETED' },
-          { field: 'executionResult', previousValue: activity.executionResult, newValue: parsed.data.executionResult },
-          ...(parsed.data.executionObservations !== undefined ? [{ field: 'executionObservations', previousValue: activity.executionObservations, newValue: parsed.data.executionObservations }] : []),
-          { field: 'actualEnd', previousValue: null, newValue: actualEnd.toISOString() },
-        ],
+        changes,
         metadata: { planId: existingPlan.id, activityId: activity.id, warnings },
       })
       const completion = await evaluateAuditPlanCompletion(tx, audit.id, request.user as AuditPlanCompletionActor)
@@ -1025,7 +1026,7 @@ export const registerAuditPlanRoutes = ({ app, db, authMiddleware, adminMiddlewa
       await writeAuditEvent(tx, {
         auditId: audit.id,
         eventType: AuditEventType.AUDIT_PLAN_ACTIVITY_EXECUTION_CANCELLED,
-        summary: `Ejecución cancelada: ${activity.title}`,
+        summary: `Ejecución cancelada: ${auditPlanActivityTypeLabels[activity.type]}`,
         actor: request.user,
         changes: [
           { field: 'status', previousValue: activity.status, newValue: 'CANCELLED' },

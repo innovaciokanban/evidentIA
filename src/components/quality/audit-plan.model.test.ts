@@ -15,7 +15,6 @@ import {
 
 const draft = (overrides: Partial<AuditPlanActivityDraft> = {}): AuditPlanActivityDraft => ({
   type: 'INTERVIEW',
-  title: 'Entrevista de proceso',
   description: '',
   scheduledStart: '2026-11-21T09:00',
   scheduledEnd: '2026-11-21T10:00',
@@ -36,7 +35,6 @@ const activity = (overrides: Partial<AuditPlanActivity>): AuditPlanActivity => (
   auditPlanId: 'plan-1',
   position: 1,
   type: 'INTERVIEW',
-  title: 'Entrevista',
   description: null,
   scheduledStart: '2026-11-21T10:00:00.000Z',
   scheduledEnd: '2026-11-21T11:00:00.000Z',
@@ -89,7 +87,6 @@ const member = (independenceStatus: AuditTeamMember['independenceStatus'], role:
 
 describe('audit-plan.model', () => {
   it('validates required activity fields and chronological dates', () => {
-    expect(validateActivityDraft(draft({ title: 'No' }))).toContain('al menos 3')
     expect(validateActivityDraft(draft({ scheduledStart: '', scheduledEnd: '' }))).toContain('fecha y hora')
     expect(validateActivityDraft(draft({ scheduledStart: '2026-11-21T11:00', scheduledEnd: '2026-11-21T10:00' }))).toContain('posterior')
     expect(validateActivityDraft(draft({ locationMode: 'OTHER' }))).toContain('modalidad')

@@ -1124,7 +1124,6 @@ function makeQualityDb(role: Role = 'COMPANY_ADMIN', userCompanyId = companyId) 
             .map((activity) => ({
               id: activity.id,
               type: activity.type,
-              title: activity.title,
               description: activity.description,
               status: activity.status,
               processId: activity.processId,
@@ -1213,7 +1212,6 @@ function addAuditActivity(
     id: activityId,
     auditPlanId: plan.id,
     type: 'PROCESS_REVIEW',
-    title: 'Revisión del proceso comercial',
     description: 'Verificar la ejecución y eficacia de los controles del proceso.',
     status: 'IN_PROGRESS',
     processId,
@@ -1392,10 +1390,19 @@ describe('quality assurance API', () => {
     })
     const itemId = item.body.item.id as string
 
-    const withoutFinding = await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${itemId}`).send({ result: 'NON_CONFORM' })
-    expect(withoutFinding.status).toBe(409)
-    expect(withoutFinding.body.reason).toBe('NON_CONFORMITY_FINDING_REQUIRED')
-    expect(storedItems[0]).toMatchObject({ result: 'PENDING' })
+    const beforeEvaluation = await agent.post(`/api/audits/${auditId}/findings`).send({
+      title: 'Hallazgo prematuro',
+      description: 'No debe registrarse antes de evaluar la pregunta.',
+      type: 'NONCONFORMITY',
+      severity: 'MAJOR',
+      itemId,
+    })
+    expect(beforeEvaluation.status).toBe(409)
+    expect(beforeEvaluation.body.reason).toBe('CHECKLIST_ITEM_MUST_BE_NON_CONFORM')
+
+    const evaluated = await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${itemId}`).send({ result: 'NON_CONFORM' })
+    expect(evaluated.status).toBe(200)
+    expect(storedItems[0]).toMatchObject({ result: 'NON_CONFORM' })
 
     const finding = await agent.post(`/api/audits/${auditId}/findings`).send({
       title: 'Evidencia objetiva ausente',
@@ -1406,10 +1413,6 @@ describe('quality assurance API', () => {
     })
     expect(finding.status).toBe(201)
     expect(finding.body.finding).toMatchObject({ itemId, type: 'NONCONFORMITY' })
-
-    const evaluated = await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${itemId}`).send({ result: 'NON_CONFORM' })
-    expect(evaluated.status).toBe(200)
-    expect(evaluated.body.item).toMatchObject({ result: 'NON_CONFORM' })
 
     const duplicate = await agent.post(`/api/audits/${auditId}/findings`).send({
       title: 'Segundo hallazgo duplicado',
@@ -1473,7 +1476,7 @@ describe('quality assurance API', () => {
 
   it('builds contextual checklist proposals from the validated in-progress activity scope', async () => {
     const { db, storedAuditProcedures, storedChecklists, storedItems, storedAuditPlans, storedAuditActivities } = makeQualityDb()
-    const generateAuditChecklist = vi.fn(async (context: { activity?: { id: string; title: string; process: { id: string } | null; requestedDimension: string | null }; processes: Array<{ id: string; sipoc: unknown[]; risks: unknown[] }>; procedures: Array<{ id: string }> }) => ({
+    const generateAuditChecklist = vi.fn(async (context: { activity?: { id: string; type: string; process: { id: string } | null; requestedDimension: string | null }; processes: Array<{ id: string; sipoc: unknown[]; risks: unknown[] }>; procedures: Array<{ id: string }> }) => ({
       proposals: [],
       missingInformation: context.activity?.requestedDimension ? [] : ['La dimensión no fue definida.'],
     }))
@@ -1489,7 +1492,7 @@ describe('quality assurance API', () => {
 
     expect(response.status).toBe(200)
       const context = (generateAuditChecklist.mock.calls as unknown as Array<[ChecklistContextProbe]>)[0][0]
-    expect(context.activity).toMatchObject({ id: activityId, title: 'Revisión del proceso comercial', requestedDimension: 'COMPLIANCE', process: { id: processId } })
+    expect(context.activity).toMatchObject({ id: activityId, type: 'PROCESS_REVIEW', requestedDimension: 'COMPLIANCE', process: { id: processId } })
     expect(context.processes).toHaveLength(1)
     expect(context.processes[0].id).toBe(processId)
     expect(context.processes[0].sipoc).not.toHaveLength(0)
@@ -1507,7 +1510,6 @@ describe('quality assurance API', () => {
     const auditId = await createStartedAudit(agent)
     const activityId = addAuditActivity(storedAuditPlans, storedAuditActivities, auditId, {
       type: 'OPENING_MEETING',
-      title: 'Reunión de apertura',
       description: 'Alinear alcance, criterios y método de trabajo.',
       processId: null,
     })
@@ -1739,9 +1741,8 @@ describe('quality assurance API', () => {
     const auditId = await createStartedAudit(agent)
     const checklist = await agent.post(`/api/audits/${auditId}/checklists`).send({ name: 'Consistencia' })
     const item = await agent.post(`/api/audits/${auditId}/checklists/${checklist.body.checklist.id}/items`).send({ description: 'Pregunta no conforme', criteria: 'Criterio', required: true })
+    await agent.patch(`/api/audits/${auditId}/checklists/${checklist.body.checklist.id}/items/${item.body.item.id}`).send({ result: 'NON_CONFORM' })
     const finding = await createFinding(agent, auditId, { type: 'NONCONFORMITY', itemId: item.body.item.id })
-    const evaluated = await agent.patch(`/api/audits/${auditId}/checklists/${checklist.body.checklist.id}/items/${item.body.item.id}`).send({ result: 'NON_CONFORM' })
-    expect(evaluated.status).toBe(200)
 
     const deleted = await agent.delete(`/api/audits/${auditId}/findings/${finding.id}`)
     expect(deleted.status).toBe(409)
@@ -1754,20 +1755,22 @@ describe('quality assurance API', () => {
   })
 
   it('requires explicit finding review when changing NON_CONFORM to CONFORM or NOT_APPLICABLE', async () => {
-    const { db } = makeQualityDb()
+    const { db, storedFindings } = makeQualityDb()
     const agent = await loggedIn(db)
     const auditId = await createStartedAudit(agent)
     const checklist = await agent.post(`/api/audits/${auditId}/checklists`).send({ name: 'Revisión' })
     const checklistId = checklist.body.checklist.id as string
     const firstItem = await agent.post(`/api/audits/${auditId}/checklists/${checklistId}/items`).send({ description: 'Pregunta conforme', criteria: 'Criterio' })
     const secondItem = await agent.post(`/api/audits/${auditId}/checklists/${checklistId}/items`).send({ description: 'Pregunta no aplicable', criteria: 'Criterio' })
-    await createFinding(agent, auditId, { type: 'NONCONFORMITY', itemId: firstItem.body.item.id })
-    await createFinding(agent, auditId, { type: 'NONCONFORMITY', itemId: secondItem.body.item.id })
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${firstItem.body.item.id}`).send({ result: 'NON_CONFORM' })).status).toBe(200)
+    const firstFinding = await createFinding(agent, auditId, { type: 'NONCONFORMITY', itemId: firstItem.body.item.id })
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${firstItem.body.item.id}`).send({ result: 'CONFORM' })).body.reason).toBe('FINDING_REVIEW_REQUIRED')
+    storedFindings.find((finding) => finding.id === firstFinding.id)!.status = 'RESOLVED'
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${firstItem.body.item.id}`).send({ result: 'CONFORM', findingReviewConfirmed: true })).status).toBe(200)
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${secondItem.body.item.id}`).send({ result: 'NON_CONFORM' })).status).toBe(200)
+    const secondFinding = await createFinding(agent, auditId, { type: 'NONCONFORMITY', itemId: secondItem.body.item.id })
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${secondItem.body.item.id}`).send({ result: 'NOT_APPLICABLE' })).body.reason).toBe('FINDING_REVIEW_REQUIRED')
+    storedFindings.find((finding) => finding.id === secondFinding.id)!.status = 'RESOLVED'
     expect((await agent.patch(`/api/audits/${auditId}/checklists/${checklistId}/items/${secondItem.body.item.id}`).send({ result: 'NOT_APPLICABLE', findingReviewConfirmed: true })).status).toBe(200)
   })
 
